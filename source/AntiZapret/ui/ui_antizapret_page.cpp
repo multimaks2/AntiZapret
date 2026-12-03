@@ -681,7 +681,7 @@ void UiAntiZapretPage::DrawContent(ThemeManager& theme, FontManager& fonts, floa
 			return {};
 		}();
 
-		std::string processValue = running ? "winws.exe" : "—";
+		std::string processValue = running ? "winws / winws2" : "—";
 		if (!runningStrategyLabel.empty())
 			processValue += " (" + runningStrategyLabel + ")";
 

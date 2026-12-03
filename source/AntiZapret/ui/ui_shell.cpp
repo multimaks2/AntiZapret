@@ -176,7 +176,11 @@ void UiShell::DrawReleaseNotes(ThemeManager& theme)
 		ImGui::PushStyleColor(ImGuiCol_Text, colors.textMuted);
 		ImGui::PushTextWrapPos(left + dialogWidth);
 		const auto wrappedBullet = [](const char* text) { ImGui::Bullet(); ImGui::TextUnformatted(text); };
-		if (version == "1.5.2")
+		if (version == "1.5.3")
+		{
+			wrappedBullet("Flowseal перевёл zapret-discord-youtube на ядро zapret2. AntiZapret теперь использует новое ядро.");
+		}
+		else if (version == "1.5.2")
 		{
 			wrappedBullet("Обновляйте папки по LAN без повторной отправки файлов, которые уже есть на другом ПК.");
 			wrappedBullet("Перед передачей выберите, какие существующие файлы заменить, а какие пропустить. Решение можно применить ко всем совпадающим или ко всем отличающимся файлам отдельно.");

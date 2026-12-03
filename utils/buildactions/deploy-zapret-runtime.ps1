@@ -10,10 +10,14 @@ $Root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $Vendor = Join-Path $Root 'vendor\zapret-discord-youtube'
 $TargetRoot = if ([System.IO.Path]::IsPathRooted($TargetDir)) { $TargetDir } else { Join-Path $Root $TargetDir }
 
-foreach ($required in @('bin\winws.exe', 'general.bat')) {
+foreach ($required in @('general.bat')) {
 	if (-not (Test-Path -LiteralPath (Join-Path $Vendor $required) -PathType Leaf)) {
 		throw "Flowseal submodule is incomplete: missing $required in $Vendor. Run git submodule update --init --recursive."
 	}
+}
+if (-not (Test-Path -LiteralPath (Join-Path $Vendor 'bin\winws.exe') -PathType Leaf) -and
+	-not (Test-Path -LiteralPath (Join-Path $Vendor 'bin\winws2.exe') -PathType Leaf)) {
+	throw "Flowseal submodule is incomplete: missing bin\winws.exe and bin\winws2.exe in $Vendor."
 }
 
 function Copy-RuntimeFile {
@@ -66,8 +70,12 @@ $copied = 0
 $skipped = 0
 $locked = 0
 
+# Avoid downgrading an installed zapret2 runtime with the older pinned vendor bundle.
+$preserveNewerRuntime = (Test-Path -LiteralPath (Join-Path $TargetAntiZapret 'bin\winws2.exe') -PathType Leaf) -and
+	-not (Test-Path -LiteralPath (Join-Path $Vendor 'bin\winws2.exe') -PathType Leaf)
+if (-not $preserveNewerRuntime) {
 # Keep the upstream runtime layout; Flowseal owns the asset list.
-foreach ($directory in @('bin', 'lists', '.service', 'utils')) {
+foreach ($directory in @('bin', 'lists', 'lua', '.service', 'utils')) {
 	$sourceDir = Join-Path $Vendor $directory
 	if (-not (Test-Path -LiteralPath $sourceDir -PathType Container)) { continue }
 	foreach ($file in (Get-ChildItem -LiteralPath $sourceDir -File -Recurse -Force)) {
@@ -103,6 +111,10 @@ foreach ($rootFile in @('service.bat', 'LICENSE.txt')) {
 			'locked' { ++$locked }
 		}
 	}
+}
+
+} else {
+	Write-Host 'Preserving installed zapret2 runtime; pinned vendor bundle is older.'
 }
 
 # Stage the Windows Telegram proxy from its pinned submodule, without local state.

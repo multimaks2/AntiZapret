@@ -256,7 +256,7 @@ void EnsureDataLayout()
 bool IsValidLayout(const std::wstring& antiZapretDir)
 {
 	const std::filesystem::path root(antiZapretDir);
-	return std::filesystem::exists(root / L"bin" / L"winws.exe")
+	return (std::filesystem::exists(root / L"bin" / L"winws.exe") || std::filesystem::exists(root / L"bin" / L"winws2.exe"))
 		&& std::filesystem::is_directory(root / L"lists");
 }
 

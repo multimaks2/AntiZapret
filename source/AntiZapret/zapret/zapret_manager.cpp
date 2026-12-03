@@ -69,6 +69,20 @@ namespace
 		return a.size() < b.size();
 	}
 
+	bool IsOwnedWinws2(DWORD processId)
+	{
+		HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+		if (!process) return false;
+		std::wstring path(32768, L'\0');
+		DWORD length = static_cast<DWORD>(path.size());
+		const bool ok = QueryFullProcessImageNameW(process, 0, path.data(), &length) != FALSE;
+		CloseHandle(process);
+		if (!ok) return false;
+		path.resize(length);
+		const std::wstring expected = ZapretPaths::GetBinDirectory() + L"\\winws2.exe";
+		return _wcsicmp(path.c_str(), expected.c_str()) == 0;
+	}
+
 	bool IsWinwsProcessRunning()
 	{
 		HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -81,7 +95,8 @@ namespace
 		{
 			do
 			{
-				if (_wcsicmp(entry.szExeFile, L"winws.exe") == 0)
+				if (_wcsicmp(entry.szExeFile, L"winws.exe") == 0 ||
+					(_wcsicmp(entry.szExeFile, L"winws2.exe") == 0 && IsOwnedWinws2(entry.th32ProcessID)))
 				{
 					found = true;
 					break;
@@ -148,7 +163,8 @@ namespace
 		{
 			do
 			{
-				if (_wcsicmp(entry.szExeFile, L"winws.exe") != 0)
+				if (_wcsicmp(entry.szExeFile, L"winws.exe") != 0 &&
+					(_wcsicmp(entry.szExeFile, L"winws2.exe") != 0 || !IsOwnedWinws2(entry.th32ProcessID)))
 					continue;
 
 				HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
@@ -1471,7 +1487,7 @@ bool ZapretManager::LaunchProcess(int strategyIndex, ZapretStrategies::GameFilte
 	const std::wstring root = ZapretPaths::GetAntiZapretDirectory();
 	if (!ZapretPaths::IsValidLayout(root))
 	{
-		m_lastError = "Не найдены bin\\winws.exe и папка lists рядом с AntiZapret.exe";
+		m_lastError = "Не найдены bin\\winws.exe или bin\\winws2.exe и папка lists рядом с AntiZapret.exe";
 		AppLog::Instance().Append(LogSource::Zapret, m_lastError);
 		return false;
 	}
@@ -1490,12 +1506,13 @@ bool ZapretManager::LaunchProcess(int strategyIndex, ZapretStrategies::GameFilte
 	const ZapretStrategies::GameFilterValues filters = ZapretStrategies::GetGameFilterValues(gameFilterMode);
 	const std::string binPath = ZapretPaths::WideToUtf8(binDir) + "\\";
 	const std::string listsPath = ZapretPaths::WideToUtf8(listsDir) + "\\";
+	std::wstring executable = L"winws.exe";
 	const std::string argsUtf8 = strategy.staticDefinition
 		? StrategyArgumentBuilder::BuildCommandLine(
 			*strategy.staticDefinition, gameFilterMode, ZapretPaths::WideToUtf8(binDir), ZapretPaths::WideToUtf8(listsDir))
 		: StrategyBatParser::BuildExpandedArgsFromBat(
 			strategy.batPath, binPath, listsPath,
-			std::string(filters.gameFilterTcp), std::string(filters.gameFilterUdp));
+			std::string(filters.gameFilterTcp), std::string(filters.gameFilterUdp), &executable);
 	if (argsUtf8.empty())
 	{
 		m_lastError = "Не удалось собрать аргументы стратегии";
@@ -1503,7 +1520,7 @@ bool ZapretManager::LaunchProcess(int strategyIndex, ZapretStrategies::GameFilte
 		return false;
 	}
 
-	const std::wstring winwsPath = binDir + L"\\winws.exe";
+	const std::wstring winwsPath = binDir + L"\\" + executable;
 	const std::wstring argsWide = ZapretPaths::Utf8ToWide(argsUtf8);
 	std::wstring commandLine = L"\"" + winwsPath + L"\" " + argsWide;
 	std::vector<wchar_t> commandBuffer(commandLine.begin(), commandLine.end());
@@ -1526,7 +1543,7 @@ bool ZapretManager::LaunchProcess(int strategyIndex, ZapretStrategies::GameFilte
 		&si,
 		&pi))
 	{
-		m_lastError = "Не удалось запустить winws.exe (код " + std::to_string(::GetLastError()) + ")";
+		m_lastError = "Не удалось запустить " + ZapretPaths::WideToUtf8(executable) + " (код " + std::to_string(::GetLastError()) + ")";
 		AppLog::Instance().Append(LogSource::Zapret, m_lastError);
 		return false;
 	}
@@ -1544,7 +1561,7 @@ bool ZapretManager::LaunchProcess(int strategyIndex, ZapretStrategies::GameFilte
 	DWORD exitCode = 0;
 	if (GetExitCodeProcess(pi.hProcess, &exitCode) && exitCode != STILL_ACTIVE)
 	{
-		m_lastError = "winws.exe завершился сразу после запуска (код " + std::to_string(exitCode) + ")";
+		m_lastError = ZapretPaths::WideToUtf8(executable) + " завершился сразу после запуска (код " + std::to_string(exitCode) + ")";
 		AppLog::Instance().Append(LogSource::Zapret, m_lastError);
 		{
 			std::lock_guard<std::mutex> lock(m_processMutex);
@@ -1556,7 +1573,7 @@ bool ZapretManager::LaunchProcess(int strategyIndex, ZapretStrategies::GameFilte
 
 	AppLog::Instance().Append(
 		LogSource::Zapret,
-		std::string("winws.exe запущен: ") + strategy.label);
+		ZapretPaths::WideToUtf8(executable) + " запущен: " + strategy.label);
 	return true;
 }
 

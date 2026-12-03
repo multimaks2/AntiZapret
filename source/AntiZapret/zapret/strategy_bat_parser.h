@@ -12,6 +12,7 @@ std::string BuildExpandedArgsFromBat(
 	const std::string& binPath,
 	const std::string& listsPath,
 	const std::string& gameFilterTcp,
-	const std::string& gameFilterUdp);
+	const std::string& gameFilterUdp,
+	std::wstring* executable = nullptr);
 
 }  // namespace StrategyBatParser

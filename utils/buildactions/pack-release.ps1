@@ -65,26 +65,56 @@ if (Test-Path $versionTxt) {
 	Set-Content -LiteralPath (Join-Path $stage "version.txt") -Value $Version -NoNewline -Encoding ascii
 }
 
+# Pin the Flowseal 2.0.0 tree, but never alter the local submodule.
+# Package only upstream-owned files which byte-match that tree; exclude local backups.
+$zapretRevision = (Get-Content -LiteralPath (Join-Path $root 'utils/buildactions/zapret-runtime-revision.txt') -Raw).Trim()
+if ($zapretRevision -notmatch '^[0-9a-f]{40}$') { throw 'Invalid zapret runtime revision' }
 foreach ($folder in @('zapret-discord-youtube', 'tg-ws-proxy')) {
-	$src = Join-Path $root "vendor/$folder"
-	if (-not (Test-Path -LiteralPath (Join-Path $src '.git'))) {
-		throw "Runtime submodule is not initialized: $folder"
-	}
-	& git -C $src diff --quiet HEAD --
-	if ($LASTEXITCODE -ne 0) { throw "Runtime submodule has local changes: $folder" }
-	$files = @(& git -C $src -c core.quotePath=false ls-tree -r --name-only HEAD)
-	if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Cannot list runtime files: $folder" }
-	$allowedPaths = if ($folder -eq 'zapret-discord-youtube') {
-		'^(?:(?:bin|lists|\.service|utils)/|general[^/]*\.bat$|service\.bat$|LICENSE\.txt$)'
-	} else {
-		'^(?:(?:proxy|ui|utils|docs)/|windows\.py$|pyproject\.toml$|icon\.ico$|LICENSE$)'
-	}
-	foreach ($file in ($files | Where-Object { $_ -match $allowedPaths })) {
-		$destination = Join-Path $stage "$folder/$file"
-		New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
-		Copy-Item -LiteralPath (Join-Path $src $file) -Destination $destination
-	}
+    $src = Join-Path $root "vendor/$folder"
+    if (-not (Test-Path -LiteralPath (Join-Path $src '.git'))) { throw "Runtime submodule is not initialized: $folder" }
+    $revision = if ($folder -eq 'zapret-discord-youtube') { $zapretRevision } else { 'HEAD' }
+    if ($folder -eq 'tg-ws-proxy') {
+        & git -C $src diff --quiet HEAD --
+        if ($LASTEXITCODE -ne 0) { throw "Runtime submodule has local changes: $folder" }
+    }
+    $entries = @(& git -C $src -c core.quotePath=false ls-tree -r $revision)
+    if ($LASTEXITCODE -ne 0 -or $entries.Count -eq 0) { throw "Cannot list runtime files: $folder at $revision" }
+    $allowedPaths = if ($folder -eq 'zapret-discord-youtube') {
+        '^(?:(?:bin|lists|lua|\.service|utils)/|general[^/]*\.bat$|service\.bat$|LICENSE\.txt$)'
+    } else { '^(?:(?:proxy|ui|utils|docs)/|windows\.py$|pyproject\.toml$|icon\.ico$|LICENSE$)' }
+    $copied = 0
+    foreach ($entry in $entries) {
+        if ($entry -notmatch '^\d+ blob ([0-9a-f]{40})\t(.+)$') { throw "Unexpected runtime tree entry: $entry" }
+        $expectedHash = $Matches[1]; $file = $Matches[2]
+        if ($file -notmatch $allowedPaths -or $file -match '(?i)\.backup$') { continue }
+        $source = Join-Path $src $file
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing pinned runtime file: $folder/$file" }
+        $actualHash = (& git -C $src hash-object "--path=$file" -- $source)
+        if ($LASTEXITCODE -ne 0 -or $actualHash -ne $expectedHash) { throw "Runtime file differs from pinned revision: $folder/$file" }
+        $destination = Join-Path $stage "$folder/$file"
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath $source -Destination $destination
+        $copiedHash = (& git -C $src hash-object "--path=$file" -- $destination)
+        if ($LASTEXITCODE -ne 0 -or $copiedHash -ne $expectedHash) { throw "Runtime copy differs from pinned revision: $folder/$file" }
+        ++$copied
+    }
+    if ($copied -eq 0) { throw "No files selected for runtime $folder" }
+    Write-Host "Verified and copied $copied pinned files from $folder"
 }
+
+# Preserve the existing locally available legacy Discord strategy and its old engine.
+$legacy = Join-Path $root 'utils/release-assets'
+foreach ($item in @(
+    @{ Name = 'general (ALT Discord).bat'; Dest = 'general (ALT Discord).bat'; Hash = 'BAA94C9AE1B2AD1530F416C81CAF75BECBA63D9C3369CE34B173573794C78B9B' },
+    @{ Name = 'winws.exe'; Dest = 'bin/winws.exe'; Hash = 'AFFB4F69D2EA302A7ABCCD5325D81826E140DDAE014F1E070BC4A6C0DD555188' }
+)) {
+    $source = Join-Path $legacy $item.Name
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf) -or (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $item.Hash) { throw "Missing or modified legacy release asset: $($item.Name)" }
+    $dest = Join-Path $stage "zapret-discord-youtube/$($item.Dest)"
+    Copy-Item -LiteralPath $source -Destination $dest
+    if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne $item.Hash) { throw "Legacy copy failed verification: $($item.Name)" }
+}
+& (Join-Path $root 'utils/buildactions/run-strategy-test.ps1') -RuntimeDir (Join-Path $stage 'zapret-discord-youtube')
 
 # vpn/: binaries only (no cache/, config.yaml, settings)
 $vpnSrc = Join-Path $bin "vpn"

@@ -250,6 +250,7 @@ void CleanupOrphansAtStartup()
 			const bool nameMatch =
 				EqualsIgnoreCase(exeName, L"mihomo.exe")
 				|| EqualsIgnoreCase(exeName, L"winws.exe")
+				|| EqualsIgnoreCase(exeName, L"winws2.exe")
 				|| EqualsIgnoreCase(exeName, L"TgWsProxy_windows.exe");
 			if (!nameMatch)
 				continue;
@@ -272,6 +273,8 @@ void CleanupOrphansAtStartup()
 				shouldKill = true;
 			else if (EqualsIgnoreCase(FileNameOf(image), L"winws.exe") && PathIsUnderOrEqual(image, antiZapretDir))
 				shouldKill = true;
+			else if (EqualsIgnoreCase(FileNameOf(image), L"winws2.exe") && PathIsUnderOrEqual(image, antiZapretDir))
+				shouldKill = true;
 
 			if (!shouldKill)
 				continue;
@@ -281,7 +284,7 @@ void CleanupOrphansAtStartup()
 
 			if (EqualsIgnoreCase(FileNameOf(image), L"mihomo.exe"))
 				++killedMihomo;
-			else if (EqualsIgnoreCase(FileNameOf(image), L"winws.exe"))
+			else if (EqualsIgnoreCase(FileNameOf(image), L"winws.exe") || EqualsIgnoreCase(FileNameOf(image), L"winws2.exe"))
 				++killedWinws;
 			else
 				++killedTg;
