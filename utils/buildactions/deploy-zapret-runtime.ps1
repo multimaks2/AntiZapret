@@ -10,14 +10,12 @@ $Root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $Vendor = Join-Path $Root 'vendor\zapret-discord-youtube'
 $TargetRoot = if ([System.IO.Path]::IsPathRooted($TargetDir)) { $TargetDir } else { Join-Path $Root $TargetDir }
 
-foreach ($required in @('general.bat')) {
-	if (-not (Test-Path -LiteralPath (Join-Path $Vendor $required) -PathType Leaf)) {
-		throw "Flowseal submodule is incomplete: missing $required in $Vendor. Run git submodule update --init --recursive."
-	}
-}
-if (-not (Test-Path -LiteralPath (Join-Path $Vendor 'bin\winws.exe') -PathType Leaf) -and
-	-not (Test-Path -LiteralPath (Join-Path $Vendor 'bin\winws2.exe') -PathType Leaf)) {
-	throw "Flowseal submodule is incomplete: missing bin\winws.exe and bin\winws2.exe in $Vendor."
+$hasFlowsealRuntime =
+	(Test-Path -LiteralPath (Join-Path $Vendor 'general.bat') -PathType Leaf) -and
+	((Test-Path -LiteralPath (Join-Path $Vendor 'bin\winws.exe') -PathType Leaf) -or
+	 (Test-Path -LiteralPath (Join-Path $Vendor 'bin\winws2.exe') -PathType Leaf))
+if (-not $hasFlowsealRuntime) {
+	Write-Warning "Flowseal runtime submodule is missing or incomplete: $Vendor. Runtime staging is skipped; initialize vendor submodules to include zapret files."
 }
 
 function Copy-RuntimeFile {
@@ -71,9 +69,10 @@ $skipped = 0
 $locked = 0
 
 # Avoid downgrading an installed zapret2 runtime with the older pinned vendor bundle.
-$preserveNewerRuntime = (Test-Path -LiteralPath (Join-Path $TargetAntiZapret 'bin\winws2.exe') -PathType Leaf) -and
+$preserveNewerRuntime = $hasFlowsealRuntime -and
+	(Test-Path -LiteralPath (Join-Path $TargetAntiZapret 'bin\winws2.exe') -PathType Leaf) -and
 	-not (Test-Path -LiteralPath (Join-Path $Vendor 'bin\winws2.exe') -PathType Leaf)
-if (-not $preserveNewerRuntime) {
+if ($hasFlowsealRuntime -and -not $preserveNewerRuntime) {
 # Keep the upstream runtime layout; Flowseal owns the asset list.
 foreach ($directory in @('bin', 'lists', 'lua', '.service', 'utils')) {
 	$sourceDir = Join-Path $Vendor $directory
@@ -113,7 +112,7 @@ foreach ($rootFile in @('service.bat', 'LICENSE.txt')) {
 	}
 }
 
-} else {
+} elseif ($preserveNewerRuntime) {
 	Write-Host 'Preserving installed zapret2 runtime; pinned vendor bundle is older.'
 }
 
@@ -121,8 +120,8 @@ foreach ($rootFile in @('service.bat', 'LICENSE.txt')) {
 $tgSource = Join-Path $Root 'vendor\tg-ws-proxy'
 $tgTarget = Join-Path $TargetRoot 'tg-ws-proxy'
 if (-not (Test-Path -LiteralPath (Join-Path $tgSource 'proxy\tg_ws_proxy.py') -PathType Leaf)) {
-	throw "Telegram proxy submodule is incomplete: $tgSource. Run git submodule update --init --recursive."
-}
+	Write-Warning "Telegram proxy submodule is missing or incomplete: $tgSource. Telegram runtime staging is skipped."
+} else {
 foreach ($entry in @('proxy', 'ui', 'utils', 'docs', 'windows.py', 'pyproject.toml', 'icon.ico', 'LICENSE')) {
 	$source = Join-Path $tgSource $entry
 	if (Test-Path -LiteralPath $source -PathType Leaf) {
@@ -134,6 +133,7 @@ foreach ($entry in @('proxy', 'ui', 'utils', 'docs', 'windows.py', 'pyproject.to
 			Copy-RuntimeFile -Source $file.FullName -Destination (Join-Path $tgTarget $relative) | Out-Null
 		}
 	}
+}
 }
 
 # Seed missing VPN binaries only, never settings or existing local updates.

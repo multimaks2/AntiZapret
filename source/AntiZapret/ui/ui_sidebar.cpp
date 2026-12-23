@@ -138,6 +138,7 @@ float UiSidebar::Draw(
 		{ 0xf120, IconSet::Solid, "Консоль", UiTab::Console },
 		{ 0xf013, IconSet::Solid, "Настройки", UiTab::Settings },
 		{ 0xf05a, IconSet::Solid, "О приложении", UiTab::About },
+		{ 0xf15b, IconSet::Solid, "Краш-дампы", UiTab::CrashDumps },
 	};
 
 	const float toggleY = origin.y + height - kBtnHeight - kBottom;

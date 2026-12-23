@@ -76,6 +76,8 @@ public:
 	// Windows-style: show if hidden/minimized; minimize if already front/recently active.
 	void ToggleOrShowMainWindow();
 	void RequestQuit();
+	// Silent (no sound) tray balloon; respects Windows quiet hours.
+	void NotifyTrayBalloon(const std::wstring& title, const std::wstring& text);
 
 	void ToggleMaximize();
 	void UpdateAnimations();

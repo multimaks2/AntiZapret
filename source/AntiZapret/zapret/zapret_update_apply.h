@@ -14,6 +14,7 @@ public:
 
 	void RequestApply(ZapretManager* zapret, TgWsProxyManager* tgProxy);
 	void RequestApplyTg(TgWsProxyManager* tgProxy);
+	bool RequestInstallTg(TgWsProxyManager* tgProxy, bool openTelegram);
 
 	bool IsApplying() const { return m_applying.load(); }
 	bool IsApplyingTg() const { return m_applyingTg.load(); }
@@ -24,6 +25,7 @@ private:
 	ZapretUpdateApply() = default;
 	void RunApply(ZapretManager* zapret, TgWsProxyManager* tgProxy);
 	void RunApplyTg(TgWsProxyManager* tgProxy);
+	void RunApplyTgInstall(TgWsProxyManager* tgProxy, bool openTelegram);
 
 	mutable std::mutex m_mutex;
 	std::string m_statusMessage;

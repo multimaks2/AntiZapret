@@ -3,6 +3,9 @@
 namespace AppConfig
 {
 
+// Temporary switch for local builds while the update path is being repaired.
+inline constexpr bool kEnableAppUpdater = true;
+
 inline constexpr const char* kZapretVersionUrl =
 	"https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/main/.service/version.txt";
 
@@ -22,6 +25,16 @@ inline constexpr const char* kTgProxyMainArchiveUrl =
 	"https://github.com/Flowseal/tg-ws-proxy/archive/refs/heads/main.zip";
 
 inline constexpr const char* kTgProxyMainExtractedFolderName = "tg-ws-proxy-main";
+
+// Standalone Windows build from GitHub Releases (used by the install button).
+inline constexpr const char* kTgProxyWindowsExeUrlLatest =
+	"https://github.com/Flowseal/tg-ws-proxy/releases/latest/download/TgWsProxy_windows.exe";
+
+// {0} = release tag e.g. v1.12.0 → .../releases/download/v1.12.0/TgWsProxy_windows.exe
+inline constexpr const char* kTgProxyWindowsExeUrlPrefix =
+	"https://github.com/Flowseal/tg-ws-proxy/releases/download/";
+
+inline constexpr const char* kTgProxyWindowsExeName = "TgWsProxy_windows.exe";
 
 // VPN modules (mihomo like v2rayN; wintun from official site)
 inline constexpr const char* kMihomoReleasesLatestApiUrl =

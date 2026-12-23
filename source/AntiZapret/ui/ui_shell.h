@@ -10,6 +10,7 @@
 #include "ui/ui_page_host.h"
 #include "ui/ui_routing_page.h"
 #include "ui/ui_about_page.h"
+#include "ui/ui_crash_page.h"
 #include "ui/ui_settings_page.h"
 #include "ui/ui_console_page.h"
 #include "ui/ui_dns_page.h"
@@ -109,6 +110,7 @@ private:
 	UiConsolePage m_consolePage;
 	UiSettingsPage m_settingsPage;
 	UiAboutPage m_aboutPage;
+	UiCrashPage m_crashPage;
 	UiTab m_activeTab = UiTab::Home;
 	UiTab m_previousTab = UiTab::Home;
 	bool m_showSnakeGame = false;
@@ -128,4 +130,5 @@ private:
 	AppRichPresence m_discordPresence;
 	bool m_zapretPageInitialized = false;
 	bool m_startupActionsDone = false;
+	WindowManager* m_window = nullptr;
 };

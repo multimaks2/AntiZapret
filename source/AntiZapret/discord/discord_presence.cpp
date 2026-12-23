@@ -237,6 +237,7 @@ const char* AppRichPresence::TabImageKey(UiTab tab)
 	case UiTab::Console: return "icon-console";
 	case UiTab::Settings: return "icon-settings";
 	case UiTab::About: return "icon-about";
+	case UiTab::CrashDumps: return "icon-about";
 #ifdef ANTIZAPRET_LAN
 	case UiTab::Lan: return "icon-home";
 #endif
@@ -257,6 +258,7 @@ const char* AppRichPresence::TabLabel(UiTab tab)
 	case UiTab::Console: return "📋 Консоль";
 	case UiTab::Settings: return "⚙️ Настройки";
 	case UiTab::About: return "ℹ️ О приложении";
+	case UiTab::CrashDumps: return "📄 Краш-дампы";
 #ifdef ANTIZAPRET_LAN
 	case UiTab::Lan: return "AntiZapret";
 #endif

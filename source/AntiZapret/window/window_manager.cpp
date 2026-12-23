@@ -318,6 +318,26 @@ void WindowManager::RemoveTrayIcon()
 	m_trayIconVisible = false;
 }
 
+void WindowManager::NotifyTrayBalloon(const std::wstring& title, const std::wstring& text)
+{
+	if (!m_hwnd)
+		return;
+	AddTrayIcon();
+	if (!m_trayIconVisible)
+		return;
+
+	NOTIFYICONDATAW nid = {};
+	nid.cbSize = sizeof(nid);
+	nid.hWnd = m_hwnd;
+	nid.uID = kTrayIconId;
+	nid.uFlags = NIF_INFO;
+	nid.dwInfoFlags = NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME | NIIF_INFO;
+	nid.uTimeout = 5000;
+	lstrcpynW(nid.szInfoTitle, title.c_str(), ARRAYSIZE(nid.szInfoTitle));
+	lstrcpynW(nid.szInfo, text.c_str(), ARRAYSIZE(nid.szInfo));
+	Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
 void WindowManager::HideToTray()
 {
 	if (!m_hwnd)

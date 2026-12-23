@@ -1087,6 +1087,75 @@ void UiHomePage::DrawContent(ThemeManager& theme, FontManager& fonts, float widt
 			}
 		});
 
+	if (m_vpnPage && m_vpnPage->GetServerCount() > 0)
+	{
+		UiCommon::CardGap();
+		if (UiCommon::BeginCard("##home_vpn_quick", width, colors))
+		{
+			UiCommon::SectionHeader("Быстрый выбор VPN", colors);
+			ImGui::Dummy({ 0.f, 6.f });
+
+			const int count = m_vpnPage->GetServerCount();
+			std::vector<std::string> labels;
+			std::vector<const char*> items;
+			labels.reserve(static_cast<size_t>(count));
+			items.reserve(static_cast<size_t>(count));
+			for (int i = 0; i < count; ++i)
+				labels.push_back(m_vpnPage->GetServerTrayLabel(i));
+			for (const std::string& label : labels) items.push_back(label.c_str());
+			int selected = m_vpnPage->GetActiveServerIndex();
+			if (selected < 0 && count > 0) selected = 0;
+
+			const float btnW = 120.f;
+			const float pingBtnW = 110.f;
+			const float gap = 8.f;
+			const float selectorW = (std::max)(180.f, ImGui::GetContentRegionAvail().x - btnW - pingBtnW - gap * 2.f);
+			ImGui::SetNextItemWidth(selectorW);
+			UiCommon::PushInputStyle(colors);
+			if (ImGui::BeginCombo("##home_vpn_server", (selected >= 0 && selected < count) ? items[static_cast<size_t>(selected)] : "Выберите сервер"))
+			{
+				for (int i = 0; i < count; ++i)
+				{
+					const bool isSel = (i == selected);
+					if (ImGui::Selectable(items[static_cast<size_t>(i)], isSel))
+					{
+						selected = i;
+						m_vpnPage->SelectServerFromTray(selected);
+					}
+					if (isSel) ImGui::SetItemDefaultFocus();
+				}
+				ImGui::EndCombo();
+			}
+			UiCommon::PopInputStyle();
+
+			ImGui::SameLine(0.f, gap);
+			if (vpnRunning || vpnEnabled)
+			{
+				if (UiCommon::AccentButton("Отключить", { btnW, UiMetrics::kSmallBtnHeight }, UiCommon::FixedStopAccent(), colors))
+					m_vpnPage->SetVpnEnabled(false);
+			}
+			else if (UiCommon::AccentButton("Подключить", { btnW, UiMetrics::kSmallBtnHeight }, UiCommon::FixedStartAccent(), colors, m_vpnPage->HasActiveServer()))
+			{
+				m_vpnPage->SetVpnEnabled(true);
+			}
+
+			ImGui::SameLine(0.f, gap);
+			if (UiCommon::SecondaryButton("Пинг", { pingBtnW, UiMetrics::kSmallBtnHeight }, colors, m_vpnPage->HasActiveServer() && !m_vpnPage->IsPingTestRunning()))
+			{
+				m_vpnPage->SelectServerFromTray(m_vpnPage->GetActiveServerIndex());
+				m_vpnPage->StartPing(true);
+			}
+
+			char pingLabel[48] = {};
+			const int ping = m_vpnPage->GetActiveServerPingMs();
+			if (ping >= 0) snprintf(pingLabel, sizeof pingLabel, "Пинг: %d мс", ping);
+			else snprintf(pingLabel, sizeof pingLabel, "Пинг: не измерен");
+			ImGui::Dummy({ 0.f, 4.f });
+			ImGui::TextDisabled("%s  ·  %s", pingLabel, m_vpnPage->GetActiveSubscriptionTrafficLabel().c_str());
+		}
+		UiCommon::EndCard();
+	}
+
 	UiCommon::CardGap();
 
 	if (UiCommon::BeginCard("##home_traffic", width, colors))

@@ -5,6 +5,7 @@
 
 #include <Windows.h>
 #include <WinInet.h>
+#include <WinHttp.h>
 
 #include <algorithm>
 #include <cctype>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #pragma comment(lib, "wininet.lib")
+#pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "crypt32.lib")
 
 namespace
@@ -1225,6 +1227,141 @@ namespace
 		bool hasSubscriptionCard = false;
 	};
 
+	std::wstring Utf8ToWide(const std::string& value)
+	{
+		if (value.empty()) return {};
+		const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1, nullptr, 0);
+		if (count <= 1) return {};
+		std::wstring result(static_cast<size_t>(count), L'\0');
+		MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1, result.data(), count);
+		result.pop_back();
+		return result;
+	}
+
+	bool FetchSubscriptionTextWinHttp(
+		const std::string& url,
+		const std::string& requestHeaders,
+		std::string& outText,
+		DWORD& outError)
+	{
+		outText.clear();
+		outError = ERROR_SUCCESS;
+		URL_COMPONENTSA parts {};
+		parts.dwStructSize = sizeof(parts);
+		parts.dwSchemeLength = static_cast<DWORD>(-1);
+		parts.dwHostNameLength = static_cast<DWORD>(-1);
+		parts.dwUrlPathLength = static_cast<DWORD>(-1);
+		parts.dwExtraInfoLength = static_cast<DWORD>(-1);
+		if (!InternetCrackUrlA(url.c_str(), 0, 0, &parts))
+		{
+			outError = GetLastError();
+			return false;
+		}
+		const bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
+		if (!parts.lpszHostName || parts.dwHostNameLength == 0)
+		{
+			outError = ERROR_INVALID_PARAMETER;
+			return false;
+		}
+		const std::string hostUtf8(parts.lpszHostName, parts.dwHostNameLength);
+		const std::string pathUtf8 = parts.lpszUrlPath && parts.dwUrlPathLength > 0
+			? std::string(parts.lpszUrlPath, parts.dwUrlPathLength)
+			: std::string();
+		std::wstring host = Utf8ToWide(hostUtf8);
+		std::wstring path = Utf8ToWide(pathUtf8);
+		if (path.empty()) path = L"/";
+		if (parts.dwExtraInfoLength > 0)
+			path += Utf8ToWide(std::string(parts.lpszExtraInfo, parts.dwExtraInfoLength));
+		std::wstring wideHeaders = Utf8ToWide(requestHeaders);
+		if (host.empty() || wideHeaders.empty())
+		{
+			outError = ERROR_INVALID_PARAMETER;
+			return false;
+		}
+
+		HINTERNET session = WinHttpOpen(L"INCY/2.4.3", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+		if (!session)
+		{
+			outError = GetLastError();
+			return false;
+		}
+		WinHttpSetTimeouts(session, 10000, 10000, 45000, 45000);
+		if (secure)
+		{
+			DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+			WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
+		}
+		HINTERNET connection = WinHttpConnect(session, host.c_str(), parts.nPort, 0);
+		if (!connection)
+		{
+			outError = GetLastError();
+			WinHttpCloseHandle(session);
+			return false;
+		}
+		HINTERNET request = WinHttpOpenRequest(
+			connection,
+			L"GET",
+			path.c_str(),
+			nullptr,
+			WINHTTP_NO_REFERER,
+			WINHTTP_DEFAULT_ACCEPT_TYPES,
+			secure ? WINHTTP_FLAG_SECURE : 0);
+		if (!request)
+		{
+			outError = GetLastError();
+			WinHttpCloseHandle(connection);
+			WinHttpCloseHandle(session);
+			return false;
+		}
+		bool ok = WinHttpSendRequest(
+			request,
+			wideHeaders.c_str(),
+			static_cast<DWORD>(wideHeaders.size()),
+			WINHTTP_NO_REQUEST_DATA,
+			0,
+			0,
+			0) && WinHttpReceiveResponse(request, nullptr);
+		if (!ok)
+			outError = GetLastError();
+		if (ok)
+		{
+			DWORD status = 0;
+			DWORD statusSize = sizeof(status);
+			if (WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX)
+				&& (status < 200 || status >= 300))
+			{
+				outError = ERROR_HTTP_INVALID_SERVER_RESPONSE;
+				ok = false;
+			}
+		}
+		while (ok)
+		{
+			DWORD available = 0;
+			if (!WinHttpQueryDataAvailable(request, &available))
+			{
+				outError = GetLastError();
+				ok = false;
+				break;
+			}
+			if (available == 0) break;
+			std::vector<char> buffer(static_cast<size_t>(available));
+			DWORD read = 0;
+			if (!WinHttpReadData(request, buffer.data(), available, &read))
+			{
+				outError = GetLastError();
+				ok = false;
+				break;
+			}
+			outText.append(buffer.data(), read);
+		}
+		WinHttpCloseHandle(request);
+		WinHttpCloseHandle(connection);
+		WinHttpCloseHandle(session);
+		if (ok && outText.empty())
+			outError = ERROR_NO_DATA;
+		return ok && !outText.empty();
+	}
+
 	void SplitTrailingUserId(std::string& announce, std::string& outUserId)
 	{
 		outUserId.clear();
@@ -1292,7 +1429,7 @@ namespace
 		// - INCY UA + Accept application/json -> full multi-server Xray JSON (as in INCY)
 		static constexpr const char* kUserAgent = "INCY/2.4.3";
 		LogImport("=== Импорт подписки: начало скачивания ===");
-		LogImportf("URL: %s", url.c_str());
+		LogImportf("URL: (ссылка скрыта, длина %zu байт)", url.size());
 		LogImportf("User-Agent: %s", kUserAgent);
 
 		HINTERNET internet = InternetOpenA(kUserAgent, INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
@@ -1303,7 +1440,7 @@ namespace
 			return false;
 		}
 
-		DWORD timeoutMs = 20000;
+		DWORD timeoutMs = 45000;
 		InternetSetOptionA(internet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
 		InternetSetOptionA(internet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
 		InternetSetOptionA(internet, INTERNET_OPTION_SEND_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
@@ -1325,8 +1462,16 @@ namespace
 		{
 			const DWORD err = GetLastError();
 			InternetCloseHandle(internet);
-			outError = "Не удалось скачать подписку.";
-			LogImportf("Ошибка InternetOpenUrl: Win32=%lu — %s", err, outError.c_str());
+			LogImportf("Ошибка WinINet: Win32=%lu; пробую WinHTTP с TLS 1.2 и расширенным таймаутом.", err);
+			DWORD winHttpError = ERROR_SUCCESS;
+			if (FetchSubscriptionTextWinHttp(url, headers, outText, winHttpError))
+			{
+				LogImportf("WinHTTP: подписка скачана (%zu байт). Заголовки карточки в резервном режиме недоступны.", outText.size());
+				return true;
+			}
+			outError = "Не удалось скачать подписку (WinINet " + std::to_string(err)
+				+ ", WinHTTP " + std::to_string(winHttpError) + "). Проверьте TLS, прокси и доступность сервера.";
+			LogImportf("Ошибка WinHTTP: Win32=%lu.", winHttpError);
 			return false;
 		}
 
@@ -1663,7 +1808,14 @@ VpnImportResult VpnImport::ImportFromText(const std::string& text, int nextNodeI
 	LogImport("=== Импорт VPN: разбор буфера ===");
 	LogImportf("Входной текст: %zu байт, непустых строк: %zu", text.size(), pendingLines.size());
 	if (!pendingLines.empty())
-		LogImportf("Первая строка: %s", PreviewText(pendingLines.front(), 160).c_str());
+	{
+		const bool isUrl = StartsWithIgnoreCase(pendingLines.front(), "http://")
+			|| StartsWithIgnoreCase(pendingLines.front(), "https://");
+		if (isUrl)
+			LogImport("Первая строка: URL подписки скрыт.");
+		else
+			LogImportf("Первая строка: %s", PreviewText(pendingLines.front(), 160).c_str());
+	}
 
 	for (size_t i = 0; i < pendingLines.size(); ++i)
 	{
@@ -1731,7 +1883,7 @@ VpnImportResult VpnImport::ImportFromText(const std::string& text, int nextNodeI
 			{
 				const std::string& subLine = subLines[j];
 				if (subLine.find("://") != std::string::npos)
-					LogImportf("  feed[%zu]: %s", j + 1, PreviewText(subLine, 140).c_str());
+					LogImportf("  feed[%zu]: ссылка скрыта (%zu байт)", j + 1, subLine.size());
 				else
 					LogImportf("  feed[%zu]: (не URI) %s", j + 1, PreviewText(subLine, 80).c_str());
 				expanded.push_back({ subLine, profileTitle, line });

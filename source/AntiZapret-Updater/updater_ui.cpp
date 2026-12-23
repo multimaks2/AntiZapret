@@ -289,6 +289,7 @@ namespace
 		static float progress = 0.f;
 		static bool finished = false;
 		static bool failed = false;
+		static bool updated = false;
 		static std::uint64_t cachedRevision = UINT64_MAX;
 		static UiSmoothScroll logScroll;
 		static bool stickLogToBottom = true;
@@ -305,6 +306,7 @@ namespace
 			progress = state.progress;
 			finished = state.finished;
 			failed = state.failed;
+			updated = state.updated;
 			cachedRevision = state.revision.load(std::memory_order_relaxed);
 		}
 
@@ -350,7 +352,7 @@ namespace
 
 		ImGui::Spacing();
 		ImGui::TextUnformatted("Журнал");
-		const float footerReserve = failed ? 100.f * dpiScale : (finished ? 48.f * dpiScale : 28.f * dpiScale);
+		const float footerReserve = failed ? 100.f * dpiScale : (updated ? 130.f * dpiScale : (finished ? 48.f * dpiScale : 28.f * dpiScale));
 		const ImVec2 avail = ImGui::GetContentRegionAvail();
 		const float logW = avail.x - 16.f * dpiScale;
 		const float logH = (std::max)(80.f * dpiScale, avail.y - footerReserve);
@@ -405,6 +407,28 @@ namespace
 				}
 				ImGui::SameLine();
 				if (ImGui::Button("Выход", ImVec2(100.f * dpiScale, 0.f)))
+				{
+					std::lock_guard<std::mutex> lock(state.mutex);
+					state.launchRequested = false;
+					state.closeRequested = true;
+				}
+				ImGui::PopStyleVar();
+			}
+			else if (updated)
+			{
+				ImGui::PushStyleColor(ImGuiCol_Text, ok);
+				ImGui::TextUnformatted("Обновление установлено. Перезапустите AntiZapret, чтобы применить изменения.");
+				ImGui::PopStyleColor();
+				ImGui::Dummy({ 0.f, 6.f * dpiScale });
+				ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.f * dpiScale);
+				if (ImGui::Button("Перезапустить сейчас", ImVec2(200.f * dpiScale, 0.f)))
+				{
+					std::lock_guard<std::mutex> lock(state.mutex);
+					state.launchRequested = true;
+					state.closeRequested = true;
+				}
+				ImGui::SameLine();
+				if (ImGui::Button("Позже", ImVec2(100.f * dpiScale, 0.f)))
 				{
 					std::lock_guard<std::mutex> lock(state.mutex);
 					state.launchRequested = false;
@@ -474,6 +498,7 @@ namespace
 				std::lock_guard<std::mutex> lock(g_frame->state->mutex);
 				if (!g_frame->state->finished)
 					return 0;
+				g_frame->state->launchRequested = false;
 				g_frame->state->closeRequested = true;
 			}
 			DestroyWindow(hwnd);
@@ -544,6 +569,7 @@ bool RunUpdaterUi(UpdaterUiState& state)
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr;
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	io.ConfigErrorRecoveryEnableAssert = false;
 	ApplyAntiZapretStyle(dpiScale);
 	LoadCyrillicFont(dpiScale);
 
@@ -574,11 +600,11 @@ bool RunUpdaterUi(UpdaterUiState& state)
 			std::lock_guard<std::mutex> lock(state.mutex);
 			if (state.closeRequested)
 			{
-				shouldLaunch = !state.failed || state.launchRequested;
+				shouldLaunch = state.launchRequested;
 				frame.running = false;
 				break;
 			}
-			if (state.finished && !state.failed)
+			if (state.finished && !state.failed && !state.updated)
 			{
 				if (successCloseAt == 0)
 					successCloseAt = GetTickCount64() + 500;

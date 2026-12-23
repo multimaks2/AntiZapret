@@ -22,6 +22,7 @@ struct VpnStoreSettings
 	std::string lastSubscriptionUrl;
 	// Unix seconds from subscription-userinfo `expire=`; 0 = unknown.
 	long long subscriptionExpireUnix = 0;
+	long long subscriptionUpdatedUnix = 0;
 	// From subscription-userinfo upload/download/total (bytes). total<=0 => unlimited.
 	long long subscriptionUploadBytes = 0;
 	long long subscriptionDownloadBytes = 0;

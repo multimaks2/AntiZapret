@@ -171,7 +171,10 @@ namespace
 		HANDLE readPipe = nullptr;
 		HANDLE writePipe = nullptr;
 		if (!CreatePipe(&readPipe, &writePipe, &securityAttributes, 0))
-			return true;
+		{
+			outError = "Не удалось создать pipe для проверки mihomo.";
+			return false;
+		}
 
 		SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
 
@@ -193,6 +196,7 @@ namespace
 		startupInfo.hStdError = writePipe;
 
 		PROCESS_INFORMATION processInfo = {};
+		// Use vpnDirectory as CWD so mihomo can find wintun.dll next to the exe.
 		const BOOL created = CreateProcessW(
 			mihomoExe.c_str(),
 			mutableCommandLine.data(),
@@ -201,7 +205,7 @@ namespace
 			TRUE,
 			CREATE_NO_WINDOW,
 			nullptr,
-			cacheDirectory.c_str(),
+			vpnDirectory.c_str(),
 			&startupInfo,
 			&processInfo);
 
@@ -210,23 +214,47 @@ namespace
 		if (!created)
 		{
 			CloseHandle(readPipe);
-			return true;
+			outError = "Не удалось запустить mihomo.exe для проверки config.yaml.";
+			return false;
 		}
 
-		WaitForSingleObject(processInfo.hProcess, 8000);
-
+		// Drain pipe in a worker to avoid deadlock when mihomo output fills the pipe.
 		std::string output;
-		char buffer[512];
-		DWORD read = 0;
-		while (ReadFile(readPipe, buffer, sizeof(buffer) - 1, &read, nullptr) && read > 0)
+		std::thread reader([&]()
 		{
-			buffer[read] = '\0';
-			output.append(buffer, buffer + read);
+			char buffer[512];
+			DWORD read = 0;
+			while (ReadFile(readPipe, buffer, sizeof(buffer) - 1, &read, nullptr) && read > 0)
+			{
+				buffer[read] = '\0';
+				output.append(buffer, buffer + read);
+				if (output.size() > 64 * 1024)
+					output.erase(0, output.size() - 64 * 1024);
+			}
+		});
+
+		const DWORD wait = WaitForSingleObject(processInfo.hProcess, 8000);
+		if (wait == WAIT_TIMEOUT)
+		{
+			TerminateProcess(processInfo.hProcess, 1);
+			WaitForSingleObject(processInfo.hProcess, 2000);
 		}
 
-		CloseHandle(readPipe);
+		DWORD exitCode = 1;
+		GetExitCodeProcess(processInfo.hProcess, &exitCode);
+
+		// Close process handles before joining reader; read end will see EOF once child exits.
 		CloseHandle(processInfo.hProcess);
 		CloseHandle(processInfo.hThread);
+		if (reader.joinable())
+			reader.join();
+		CloseHandle(readPipe);
+
+		if (wait == WAIT_TIMEOUT)
+		{
+			outError = "Проверка config.yaml через mihomo превысила таймаут.";
+			return false;
+		}
 
 		if (output.find("test is successful") != std::string::npos)
 			return true;
@@ -247,7 +275,21 @@ namespace
 			}
 		}
 
+		if (exitCode == 0)
+			return true;
+
 		outError = "config.yaml не прошёл проверку mihomo.";
+		if (!output.empty())
+		{
+			const size_t tailPos = output.size() > 400 ? output.size() - 400 : 0;
+			std::string tail = output.substr(tailPos);
+			for (char& c : tail)
+			{
+				if (c == '\r' || c == '\n')
+					c = ' ';
+			}
+			outError += " Детали: " + tail;
+		}
 		return false;
 	}
 }
@@ -479,6 +521,7 @@ bool VpnManager::LaunchProcess()
 	startupInfo.cb = sizeof(startupInfo);
 	PROCESS_INFORMATION processInfo = {};
 
+	// Use vpnDirectory as CWD so mihomo can find wintun.dll next to the exe.
 	const BOOL created = ProcessJob::CreateInJob(
 		mihomoExe.c_str(),
 		mutableCommandLine.data(),
@@ -487,7 +530,7 @@ bool VpnManager::LaunchProcess()
 		FALSE,
 		CREATE_NO_WINDOW,
 		nullptr,
-		cacheDirectory.c_str(),
+		vpnDirectory.c_str(),
 		&startupInfo,
 		&processInfo);
 

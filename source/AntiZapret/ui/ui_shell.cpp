@@ -114,6 +114,7 @@ void UiShell::Render(
 	GetClientRect(hwnd, &clientRect);
 	const float width = float(clientRect.right - clientRect.left);
 	const float height = float(clientRect.bottom - clientRect.top);
+	m_window = &window;
 
 	api.BeginFrame(hwnd);
 	bool openSnakeGame = false;
@@ -242,6 +243,7 @@ void UiShell::DrawMainLayout(ThemeManager& theme, FontManager& fonts, float widt
 		m_tgFixPage.SetManager(&m_tgWsProxyManager);
 		m_tgFixPage.SetSettings(&m_appSettings);
 		m_vpnPage.SetManager(&m_vpnManager);
+		m_vpnPage.SetWindowManager(m_window);
 		m_routingPage.SetVpnManager(&m_vpnManager);
 		m_routingPage.SetAppSettings(&m_appSettings);
 		m_homePage.SetManagers(
@@ -581,8 +583,10 @@ void UiShell::DrawMainLayout(ThemeManager& theme, FontManager& fonts, float widt
 		m_dnsPage,
 		m_consolePage,
 		m_settingsPage,
-		m_aboutPage);
+		m_aboutPage,
+		m_crashPage);
 
+	// Restore the ItemSpacing style var pushed before the sidebar/main split.
 	ImGui::EndChild();
 	ImGui::PopStyleColor();
 	ImGui::PopStyleVar();
@@ -615,6 +619,8 @@ void UiShell::ProcessProtocolCommands()
 				m_activeTab = UiTab::Settings;
 			else if (tab == "about")
 				m_activeTab = UiTab::About;
+			else if (tab == "crash" || tab == "dumps" || tab == "dump")
+				m_activeTab = UiTab::CrashDumps;
 		};
 
 		if (cmd.action == "import")

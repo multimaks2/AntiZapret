@@ -11055,8 +11055,10 @@ bool    ImGui::ErrorLog(const char* msg)
     if (g.ErrorCallback != NULL)
         g.ErrorCallback(&g, g.ErrorCallbackUserData, msg);
 
-    // Return whether we should assert
-    return g.IO.ConfigErrorRecoveryEnableAssert;
+    // Return whether we should assert.
+    // AntiZapret: recover and log UI mistakes, never open the CRT assertion dialog.
+    (void)g;
+    return false;
 }
 
 void ImGui::ErrorCheckEndFrameFinalizeErrorTooltip()

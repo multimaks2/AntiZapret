@@ -17,8 +17,9 @@ struct UpdaterUiState
 	std::atomic<std::uint64_t> revision{ 0 };
 	bool finished = false;
 	bool failed = false;
+	bool updated = false; // files were updated — ask user to restart
 	bool closeRequested = false;
-	bool launchRequested = false; // user clicked continue after error
+	bool launchRequested = false; // user clicked continue after error / restart after update
 };
 
 // Runs the ImGui window until finished+auto-close or user closes after error.

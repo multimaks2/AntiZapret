@@ -7,6 +7,7 @@
 #include "ui/ui_home_page.h"
 #include "ui/ui_antizapret_page.h"
 #include "ui/ui_console_page.h"
+#include "ui/ui_crash_page.h"
 #include "ui/ui_dns_page.h"
 #ifdef ANTIZAPRET_LAN
 #include "ui/ui_lan_page.h"
@@ -53,10 +54,12 @@ int UiPageHost::TabIndex(UiTab tab)
 	case UiTab::Console: return 7;
 	case UiTab::Settings: return 8;
 	case UiTab::About: return 9;
+	case UiTab::CrashDumps: return 10;
 #else
 	case UiTab::Console: return 6;
 	case UiTab::Settings: return 7;
 	case UiTab::About: return 8;
+	case UiTab::CrashDumps: return 9;
 #endif
 	}
 	return 0;
@@ -101,7 +104,8 @@ void UiPageHost::Draw(
 	UiDnsPage& dnsPage,
 	UiConsolePage& consolePage,
 	UiSettingsPage& settingsPage,
-	UiAboutPage& aboutPage)
+	UiAboutPage& aboutPage,
+	UiCrashPage& crashPage)
 {
 	(void)activeTab;
 	const float deltaTime = ImGui::GetIO().DeltaTime;
@@ -132,6 +136,7 @@ void UiPageHost::Draw(
 			consolePage,
 			settingsPage,
 			aboutPage,
+			crashPage,
 			deltaTime);
 	}
 	else
@@ -157,6 +162,7 @@ void UiPageHost::Draw(
 			consolePage,
 			settingsPage,
 			aboutPage,
+			crashPage,
 			deltaTime);
 		DrawPage(
 			m_toTab,
@@ -174,6 +180,7 @@ void UiPageHost::Draw(
 			consolePage,
 			settingsPage,
 			aboutPage,
+			crashPage,
 			deltaTime);
 	}
 
@@ -197,6 +204,7 @@ void UiPageHost::DrawPage(
 	UiConsolePage& consolePage,
 	UiSettingsPage& settingsPage,
 	UiAboutPage& aboutPage,
+	UiCrashPage& crashPage,
 	float deltaTime)
 {
 	ImGui::SetCursorPos({ 0.f, offsetY });
@@ -245,6 +253,9 @@ void UiPageHost::DrawPage(
 				break;
 			case UiTab::About:
 				aboutPage.DrawContent(theme, fonts, contentWidth);
+				break;
+			case UiTab::CrashDumps:
+				crashPage.DrawContent(theme, fonts, contentWidth);
 				break;
 			}
 		},

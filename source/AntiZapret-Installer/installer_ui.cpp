@@ -1074,6 +1074,7 @@ bool RunInstallerUi(InstallerUiState& state)
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr;
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	io.ConfigErrorRecoveryEnableAssert = false;
 	ApplyAntiZapretStyle(dpiScale);
 	LoadCyrillicFont(dpiScale);
 

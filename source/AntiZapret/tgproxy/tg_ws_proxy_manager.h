@@ -67,6 +67,12 @@ public:
 
 	void RequestStart(bool openTelegram);
 
+	// Install TG WS Proxy from GitHub when the files are missing.
+	bool RequestInstall(bool openTelegram);
+	void OnInstallFinished(bool ok, const std::string& error, bool openTelegram);
+	void SetProgressMessage(const std::string& message);
+	bool IsInstallRunning() const { return m_installRunning.load(); }
+
 	void Stop();
 
 	void RequestStop();
@@ -165,6 +171,8 @@ private:
 	std::atomic<TgProxyEnvState> m_envState { TgProxyEnvState::Checking };
 
 	std::atomic<bool> m_setupRunning { false };
+
+	std::atomic<bool> m_installRunning { false };
 
 	std::atomic<bool> m_envProbeRunning { false };
 

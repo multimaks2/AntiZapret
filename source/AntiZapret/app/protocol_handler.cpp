@@ -54,6 +54,24 @@ namespace
 		return s;
 	}
 
+	// antizapret: (11 chars with ':') and antizapret_vpn: (15 chars with ':').
+	bool StartsWithProtocolScheme(const std::string& lower, size_t* outSchemeLen = nullptr)
+	{
+		if (lower.rfind("antizapret_vpn:", 0) == 0)
+		{
+			if (outSchemeLen)
+				*outSchemeLen = 15;
+			return true;
+		}
+		if (lower.rfind("antizapret:", 0) == 0)
+		{
+			if (outSchemeLen)
+				*outSchemeLen = 11;
+			return true;
+		}
+		return false;
+	}
+
 	std::string UrlDecode(const std::string& in, bool plusAsSpace = true)
 	{
 		std::string out;
@@ -205,14 +223,21 @@ namespace ProtocolHandler
 		command += L"\" \"%1\"";
 
 		bool ok = true;
-		ok = WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\antizapret", nullptr, L"URL:AntiZapret Protocol") && ok;
-		ok = WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\antizapret", L"URL Protocol", L"") && ok;
-		ok = WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\antizapret\\DefaultIcon", nullptr, exePath) && ok;
-		ok = WriteRegString(HKEY_CURRENT_USER, L"Software\\Classes\\antizapret\\shell\\open\\command", nullptr, command.c_str()) && ok;
+		const wchar_t* schemes[] = { L"antizapret", L"antizapret_vpn" };
+		for (const wchar_t* scheme : schemes)
+		{
+			const std::wstring base = std::wstring(L"Software\\Classes\\") + scheme;
+			const std::wstring iconKey = base + L"\\DefaultIcon";
+			const std::wstring commandKey = base + L"\\shell\\open\\command";
+			ok = WriteRegString(HKEY_CURRENT_USER, base.c_str(), nullptr, L"URL:AntiZapret Protocol") && ok;
+			ok = WriteRegString(HKEY_CURRENT_USER, base.c_str(), L"URL Protocol", L"") && ok;
+			ok = WriteRegString(HKEY_CURRENT_USER, iconKey.c_str(), nullptr, exePath) && ok;
+			ok = WriteRegString(HKEY_CURRENT_USER, commandKey.c_str(), nullptr, command.c_str()) && ok;
+		}
 		if (ok)
-			AppLog::Instance().Append(LogSource::VpnRouting, "Protocol: registered antizapret://");
+			AppLog::Instance().Append(LogSource::VpnRouting, "Protocol: registered antizapret:// and antizapret_vpn://");
 		else
-			AppLog::Instance().Append(LogSource::VpnRouting, "Protocol: failed to register antizapret://");
+			AppLog::Instance().Append(LogSource::VpnRouting, "Protocol: failed to register antizapret:// / antizapret_vpn://");
 		return ok;
 	}
 
@@ -249,7 +274,7 @@ namespace ProtocolHandler
 			std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
 				return static_cast<char>(std::tolower(c));
 			});
-			if (lower.rfind("antizapret:", 0) == 0)
+			if (StartsWithProtocolScheme(lower))
 			{
 				found = true;
 				break;
@@ -323,10 +348,11 @@ namespace ProtocolHandler
 			uri.pop_back();
 
 		const std::string lower = ToLower(uri);
-		if (lower.rfind("antizapret:", 0) != 0)
+		size_t schemeLen = 0;
+		if (!StartsWithProtocolScheme(lower, &schemeLen))
 			return cmd;
 
-		size_t pos = 11; // after antizapret:
+		size_t pos = schemeLen; // after antizapret: / antizapret_vpn:
 		if (pos < uri.size() && uri[pos] == '/')
 			++pos;
 		if (pos < uri.size() && uri[pos] == '/')
@@ -343,6 +369,17 @@ namespace ProtocolHandler
 			rest = rest.substr(3);
 		}
 
+		// antizapret_vpn://add/<url> (Happ-style): the URL may contain its own query string,
+		// so parse it before splitting '?' — everything after "add/" belongs to importUrl.
+		const std::string restLower = ToLower(rest);
+		if (restLower.rfind("add/", 0) == 0 && (rest.size() <= 4 || rest[4] != '?'))
+		{
+			cmd.action = "import";
+			cmd.importUrl = UrlDecode(rest.substr(4), false);
+			cmd.valid = !cmd.importUrl.empty();
+			return cmd;
+		}
+
 		const size_t q = rest.find('?');
 		std::string path = q == std::string::npos ? rest : rest.substr(0, q);
 		std::string query = q == std::string::npos ? std::string() : rest.substr(q + 1);
@@ -355,11 +392,9 @@ namespace ProtocolHandler
 		if (pathLower.rfind("add/", 0) == 0)
 		{
 			cmd.action = "import";
-			cmd.importUrl = UrlDecode(path.substr(4), false);
-			if (cmd.importUrl.empty())
-			{
-				// keep query url if present
-			}
+			const std::string fromPath = UrlDecode(path.substr(4), false);
+			if (!fromPath.empty())
+				cmd.importUrl = fromPath;
 			cmd.valid = !cmd.importUrl.empty();
 			return cmd;
 		}
@@ -427,7 +462,7 @@ namespace ProtocolHandler
 		{
 			const std::string arg = WideToUtf8(argv[i]);
 			ProtocolCommand parsed = ParseUri(arg);
-			if (parsed.valid || ToLower(arg).rfind("antizapret:", 0) == 0)
+			if (parsed.valid || StartsWithProtocolScheme(ToLower(arg)))
 			{
 				result = parsed;
 				if (!result.valid && !arg.empty())
