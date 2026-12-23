@@ -6,6 +6,7 @@
 #include "app/app_settings.h"
 #include "zapret/zapret_connectivity.h"
 #include "zapret/zapret_paths.h"
+#include "zapret/zapret_update_apply.h"
 
 #include <TlHelp32.h>
 
@@ -399,7 +400,7 @@ void TgWsProxyManager::BeginEnvironmentProbe()
 
 	std::thread([this]()
 	{
-		if (m_setupRunning.load())
+		if (m_setupRunning.load() || m_installRunning.load())
 		{
 			m_envProbeRunning.store(false);
 			return;
@@ -428,7 +429,7 @@ void TgWsProxyManager::BeginEnvironmentProbe()
 
 void TgWsProxyManager::RefreshEnvironmentStateQuick()
 {
-	if (m_setupRunning.load())
+	if (m_setupRunning.load() || m_installRunning.load())
 		return;
 
 	const fs::path root = fs::path(ZapretPaths::GetTgWsProxyDirectory());
@@ -458,6 +459,8 @@ const std::string& TgWsProxyManager::GetStatusMessage() const
 
 const char* TgWsProxyManager::GetEnvStatusLabel() const
 {
+	if (m_installRunning.load())
+		return "Установка...";
 	if (m_envProbeRunning.load() || m_envState.load() == TgProxyEnvState::Checking)
 		return "Проверка...";
 	if (m_setupRunning.load() || m_envState.load() == TgProxyEnvState::SettingUp)
@@ -1085,6 +1088,49 @@ void TgWsProxyManager::RequestStart(bool openTelegram)
 	}).detach();
 }
 
+bool TgWsProxyManager::RequestInstall(bool openTelegram)
+{
+	if (m_installRunning.exchange(true))
+		return false;
+
+	m_lastError.clear();
+	m_envState.store(TgProxyEnvState::SettingUp);
+	SetStatusMessage("Установка TG WS Proxy...");
+	if (m_settings)
+		m_settings->SetTgAutoStartSuppressed(false);
+
+	if (!ZapretUpdateApply::Instance().RequestInstallTg(this, openTelegram))
+	{
+		m_installRunning.store(false);
+		m_lastError = "Установка TG WS Proxy уже выполняется.";
+		SetStatusMessage(m_lastError);
+		return false;
+	}
+	return true;
+}
+
+void TgWsProxyManager::OnInstallFinished(bool ok, const std::string& error, bool openTelegram)
+{
+	m_installRunning.store(false);
+	if (!ok)
+	{
+		m_lastError = error.empty() ? "Не удалось установить TG WS Proxy." : error;
+		SetStatusMessage(m_lastError);
+		RefreshEnvironmentState();
+		return;
+	}
+
+	m_lastError.clear();
+	SetStatusMessage("TG WS Proxy установлен.");
+	RefreshEnvironmentState();
+	std::thread([this, openTelegram]() { RunSetupAndStart(openTelegram, true); }).detach();
+}
+
+void TgWsProxyManager::SetProgressMessage(const std::string& message)
+{
+	SetStatusMessage(message);
+}
+
 void TgWsProxyManager::RequestStop()
 {
 	std::thread([this]()
@@ -1241,8 +1287,7 @@ void TgWsProxyManager::HandlePrimaryAction(bool openTelegramAfterStart)
 
 	if (state == TgProxyEnvState::MissingFiles)
 	{
-		m_lastError = "Скопируйте папку tg-ws-proxy в каталог с AntiZapret.exe.";
-		SetStatusMessage(m_lastError);
+		RequestInstall(openTelegramAfterStart);
 		return;
 	}
 
@@ -1257,6 +1302,8 @@ const char* TgWsProxyManager::GetPrimaryActionLabel() const
 {
 	if (IsRunning())
 		return "Остановить TG WS Proxy";
+	if (m_installRunning.load())
+		return "Установка TG WS Proxy...";
 	if (m_setupRunning.load())
 		return "Подготовка TG WS Proxy...";
 	if (m_envProbeRunning.load() || m_envState.load() == TgProxyEnvState::Checking)
@@ -1269,7 +1316,7 @@ const char* TgWsProxyManager::GetPrimaryActionLabel() const
 	case TgProxyEnvState::MissingDependencies:
 		return "Установить зависимости";
 	case TgProxyEnvState::MissingFiles:
-		return "TG WS Proxy не найден";
+		return "Установить TG WS Proxy";
 	case TgProxyEnvState::SettingUp:
 		return "Подготовка TG WS Proxy...";
 	case TgProxyEnvState::Ready:
@@ -1284,12 +1331,13 @@ bool TgWsProxyManager::CanPrimaryAction() const
 		return false;
 	if (IsRunning())
 		return true;
-	if (m_setupRunning.load() || m_envProbeRunning.load())
+	if (m_installRunning.load() || m_setupRunning.load() || m_envProbeRunning.load())
 		return false;
 
 	switch (m_envState.load())
 	{
 	case TgProxyEnvState::MissingFiles:
+		return true;
 	case TgProxyEnvState::SettingUp:
 	case TgProxyEnvState::Checking:
 		return false;

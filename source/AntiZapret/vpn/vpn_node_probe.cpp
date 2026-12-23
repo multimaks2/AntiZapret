@@ -149,7 +149,7 @@ namespace
 		a = b = c = d = 0;
 		int n = 0;
 		unsigned aa = 0, bb = 0, cc = 0, dd = 0;
-		if (sscanf(text.c_str(), "%u.%u.%u.%u%n", &aa, &bb, &cc, &dd, &n) != 4)
+		if (sscanf_s(text.c_str(), "%u.%u.%u.%u%n", &aa, &bb, &cc, &dd, &n) != 4)
 			return false;
 		if (n <= 0 || static_cast<size_t>(n) != text.size())
 			return false;
@@ -538,8 +538,8 @@ int VpnNodeProbe::TcpPingMs(
 			{
 				int soError = 0;
 				int soLen = sizeof(soError);
-				getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soError), &soLen);
-				if (soError == 0)
+				const int optionResult = getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soError), &soLen);
+				if (optionResult == 0 && soError == 0)
 				{
 					responseMs = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
 						std::chrono::steady_clock::now() - started).count());

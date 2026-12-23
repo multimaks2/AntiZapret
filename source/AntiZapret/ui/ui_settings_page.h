@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 class AppSettings;
 class FontManager;
 class ThemeManager;
@@ -17,6 +19,7 @@ private:
 	AppSettings* m_appSettings = nullptr;
 	ThemeManager* m_theme = nullptr;
 	float m_autostartAppMix = 0.f;
+	float m_autoCheckUpdatesMix = 1.f;
 	float m_autostartBypassMix = 0.f;
 	float m_autostartTelegramMix = 0.f;
 	float m_autostartVpnMix = 0.f;
@@ -33,4 +36,6 @@ private:
 	bool m_loadedFromSettings = false;
 	float m_scrollForAllPages = 2.f;
 	VpnManager* m_vpnManager = nullptr;
+	std::string m_protocolStatus;
+	bool m_protocolStatusError = false;
 };

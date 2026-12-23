@@ -1,6 +1,7 @@
 #include "ui/ui_settings_page.h"
 
 #include "app/app_settings.h"
+#include "app/protocol_handler.h"
 #include "gfx/font_manager.h"
 #include "gfx/theme_manager.h"
 #include "ui/ui_common.h"
@@ -33,6 +34,7 @@ namespace
 		{ "Консоль", 6 },
 		{ "Настройки", 7 },
 		{ "О приложении", 8 },
+		{ "Краш-дампы", 9 },
 	};
 
 	const char* MinutesWordRu(int minutes)
@@ -140,6 +142,7 @@ void UiSettingsPage::DrawContent(ThemeManager& theme, FontManager& fonts, float 
 	if (m_appSettings && !m_loadedFromSettings)
 	{
 		m_autostartAppMix = m_appSettings->GetAutostartApp() ? 1.f : 0.f;
+		m_autoCheckUpdatesMix = m_appSettings->GetAutoCheckUpdates() ? 1.f : 0.f;
 		m_autostartBypassMix = m_appSettings->GetAutostartBypass() ? 1.f : 0.f;
 		m_autostartTelegramMix = m_appSettings->GetAutostartTelegram() ? 1.f : 0.f;
 		m_autostartVpnMix = m_appSettings->GetAutostartVpn() ? 1.f : 0.f;
@@ -174,6 +177,11 @@ void UiSettingsPage::DrawContent(ThemeManager& theme, FontManager& fonts, float 
 	m_autostartAppMix = UiCommon::AnimateMix(
 		m_autostartAppMix,
 		m_appSettings && m_appSettings->GetAutostartApp(),
+		deltaTime,
+		kToggleAnimSpeed);
+	m_autoCheckUpdatesMix = UiCommon::AnimateMix(
+		m_autoCheckUpdatesMix,
+		m_appSettings && m_appSettings->GetAutoCheckUpdates(),
 		deltaTime,
 		kToggleAnimSpeed);
 	m_autostartBypassMix = UiCommon::AnimateMix(
@@ -368,6 +376,41 @@ void UiSettingsPage::DrawContent(ThemeManager& theme, FontManager& fonts, float 
 		{
 			if (m_appSettings)
 				m_appSettings->SetAutostartVpn(!m_appSettings->GetAutostartVpn());
+		}
+	}
+	UiCommon::EndCard();
+	ImGui::Dummy({ 0.f, UiMetrics::kSectionGap });
+
+	if (UiCommon::BeginCard("##settings_updates", width, colors))
+	{
+		const float innerWidth = ImGui::GetContentRegionAvail().x;
+		UiCommon::SectionHeader("Обновления и протокол", colors);
+		ImGui::Dummy({ 0.f, 4.f });
+		UiCommon::CaptionText(
+			"Проверка обновлений при запуске и регистрация ссылки antizapret_vpn://add/ для импорта в VPN.",
+			colors,
+			innerWidth);
+		ImGui::Dummy({ 0.f, UiMetrics::kRowGap });
+
+		if (UiCommon::SettingRow("Проверять обновления при запуске", innerWidth, colors, m_autoCheckUpdatesMix, true))
+		{
+			if (m_appSettings)
+				m_appSettings->SetAutoCheckUpdates(!m_appSettings->GetAutoCheckUpdates());
+		}
+
+		ImGui::Dummy({ 0.f, UiMetrics::kRowGap });
+		if (UiCommon::SecondaryButton("Зарегистрировать antizapret_vpn://add", { 320.f, 30.f }, colors))
+		{
+			ProtocolHandler::RegisterUrlProtocol();
+			m_protocolStatus = "Протокол antizapret:// и antizapret_vpn:// зарегистрирован.";
+			m_protocolStatusError = false;
+		}
+		if (!m_protocolStatus.empty())
+		{
+			ImGui::Dummy({ 0.f, 4.f });
+			ImGui::PushStyleColor(ImGuiCol_Text, m_protocolStatusError ? theme.GetAccents().fail : theme.GetAccents().ok);
+			ImGui::TextWrapped("%s", m_protocolStatus.c_str());
+			ImGui::PopStyleColor();
 		}
 	}
 	UiCommon::EndCard();

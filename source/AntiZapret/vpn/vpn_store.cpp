@@ -89,6 +89,8 @@ void VpnStore::ParseSettingsLine(const std::string& key, const std::string& valu
 		settings.lastSubscriptionUrl = value;
 	else if (key == "subscription_expire_unix")
 		settings.subscriptionExpireUnix = ParseInt64(value, 0);
+	else if (key == "subscription_updated_unix")
+		settings.subscriptionUpdatedUnix = ParseInt64(value, 0);
 	else if (key == "subscription_upload_bytes")
 		settings.subscriptionUploadBytes = ParseInt64(value, 0);
 	else if (key == "subscription_download_bytes")
@@ -207,6 +209,7 @@ void VpnStore::SaveSettings(const VpnStoreSettings& settings, bool saveSubscript
 	keys["fix_discord"] = settings.fixDiscord ? "1" : "0";
 	keys["last_subscription_url"] = settings.lastSubscriptionUrl;
 	keys["subscription_expire_unix"] = std::to_string(settings.subscriptionExpireUnix);
+	keys["subscription_updated_unix"] = std::to_string(settings.subscriptionUpdatedUnix);
 	keys["subscription_upload_bytes"] = std::to_string(settings.subscriptionUploadBytes);
 	keys["subscription_download_bytes"] = std::to_string(settings.subscriptionDownloadBytes);
 	keys["subscription_total_bytes"] = std::to_string(settings.subscriptionTotalBytes);

@@ -4,6 +4,7 @@
 #include "gfx/font_manager.h"
 #include "gfx/theme_manager.h"
 #include "ui/ui_common.h"
+#include "window/window_manager.h"
 #include "vpn/vpn_config_builder.h"
 #include "vpn/vpn_flag_icons.h"
 #include "vpn/vpn_geo.h"
@@ -24,9 +25,11 @@
 #include <Shellapi.h>
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -37,6 +40,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace
 {
@@ -48,9 +52,43 @@ namespace
 	};
 
 	const char* kTransportModes[] = {
-		"Режим - Proxy",
-		"Режим - Tunnel",
+		"Proxy",
+		"TUN",
 	};
+
+	bool ExtractJsonStringField(const char* json, const char* field, std::string& value)
+	{
+		if (!json || !field)
+			return false;
+		const std::string text(json);
+		const std::string key = std::string("\"") + field + "\"";
+		size_t pos = text.find(key);
+		if (pos == std::string::npos || (pos = text.find(':', pos + key.size())) == std::string::npos)
+			return false;
+		pos = text.find('"', pos + 1);
+		if (pos == std::string::npos)
+			return false;
+		value.clear();
+		for (++pos; pos < text.size(); ++pos)
+		{
+			const char ch = text[pos];
+			if (ch == '"')
+				return true;
+			if (ch == '\\')
+			{
+				if (++pos >= text.size())
+					return false;
+				const char escaped = text[pos];
+				if (escaped == '"' || escaped == '\\' || escaped == '/') value.push_back(escaped);
+				else if (escaped == 'n') value.push_back('\n');
+				else if (escaped == 'r') value.push_back('\r');
+				else if (escaped == 't') value.push_back('\t');
+				else return false;
+			}
+			else value.push_back(ch);
+		}
+		return false;
+	}
 
 	// Store: 1=Blocked … 4=Custom (0 — старый мёртвый «региональные прессеты»).
 	int WorkModeToUiIndex(int workMode)
@@ -96,6 +134,17 @@ namespace
 		}
 		snprintf(buffer, static_cast<size_t>(bufferSize), "%d ms", pingMs);
 		return buffer;
+	}
+
+	std::string FormatNodeSubtitle(const VpnNode& node)
+	{
+		std::string result = node.scheme.empty() ? "vpn" : node.scheme;
+		result += " · ";
+		if (node.pingMs < 0)
+			result += "—";
+		else
+			result += std::to_string(node.pingMs) + " ms";
+		return result;
 	}
 
 	const char* FormatSpeed(float speedMbps, char* buffer, int bufferSize)
@@ -181,6 +230,26 @@ namespace
 		return groupName.c_str();
 	}
 
+	std::string SubscriptionDisplayName(const VpnStoreSettings* settings, const std::string& group, const std::string& url)
+	{
+		if (settings && !settings->subscriptionProfileTitle.empty())
+			return settings->subscriptionProfileTitle;
+		if (!group.empty() && group != "Sub" && group != "Imported")
+			return DisplayGroupName(group);
+		std::string host = url;
+		const size_t scheme = host.find("://");
+		if (scheme != std::string::npos)
+			host.erase(0, scheme + 3);
+		const size_t slash = host.find_first_of("/?#");
+		if (slash != std::string::npos)
+			host.resize(slash);
+		if (host.rfind("sub.", 0) == 0)
+			host.erase(0, 4);
+		if (host.rfind("www.", 0) == 0)
+			host.erase(0, 4);
+		return host.empty() ? "VPN-подписка" : host;
+	}
+
 	bool MatchesSearch(const VpnNode& node, const char* query)
 	{
 		if (!query || !query[0])
@@ -249,13 +318,14 @@ namespace
 
 		ImGui::PushID(id);
 		// Same fill as CollapsingHeader strip (navActive).
-		ImGui::PushStyleColor(ImGuiCol_Button, colors.navActive);
+		ImGui::PushStyleColor(ImGuiCol_Button, colors.inputBg);
 		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, colors.navHover);
-		ImGui::PushStyleColor(ImGuiCol_ButtonActive, colors.navActive);
+		ImGui::PushStyleColor(ImGuiCol_ButtonActive, colors.inputBg);
 		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.f, 0.f));
 		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, UiMetrics::kCardRadius);
 
-		const bool pressed = ImGui::Button("##hdr_icon", size);
+		const ImVec2 buttonSize((std::max)(26.f, size.x), (std::max)(26.f, size.y));
+		const bool pressed = ImGui::Button("##hdr_icon", buttonSize);
 
 		wchar_t wide[] = { static_cast<wchar_t>(iconCode), 0 };
 		char utf8[8] = {};
@@ -266,14 +336,13 @@ namespace
 			if (!iconFont)
 				iconFont = ImGui::GetFont();
 
-			const float iconPx = (std::max)(10.f, size.y * 0.52f);
+			const float iconPx = (std::max)(14.f, buttonSize.y * 0.62f);
 			const ImVec2 glyphSize = iconFont->CalcTextSizeA(iconPx, FLT_MAX, 0.f, utf8);
 			const ImVec2 rectMin = ImGui::GetItemRectMin();
 			const ImVec2 rectMax = ImGui::GetItemRectMax();
-			// Segoe MDL2 glyphs sit optically high-left in their metrics box — nudge to true center.
 			const ImVec2 glyphPos(
-				rectMin.x + ((rectMax.x - rectMin.x) - glyphSize.x) * 0.5f + iconPx * 0.08f,
-				rectMin.y + ((rectMax.y - rectMin.y) - glyphSize.y) * 0.5f + iconPx * 0.10f);
+				rectMin.x + ((rectMax.x - rectMin.x) - glyphSize.x) * 0.5f,
+				rectMin.y + ((rectMax.y - rectMin.y) - glyphSize.y) * 0.5f);
 			const ImU32 glyphColor = ImGui::GetColorU32(
 				enabled ? colors.textPrimary : colors.textMuted);
 			ImGui::GetWindowDrawList()->AddText(iconFont, iconPx, glyphPos, glyphColor, utf8);
@@ -289,6 +358,82 @@ namespace
 		if (!enabled)
 			ImGui::EndDisabled();
 		return pressed;
+	}
+
+	bool DrawConnectionDisc(const char* id, const char* label, bool active, float size, const UiThemeColors& colors)
+	{
+		const ImVec2 pos = ImGui::GetCursorScreenPos();
+		const bool clicked = ImGui::InvisibleButton(id, { size, size });
+		const bool hovered = ImGui::IsItemHovered();
+		const ImVec2 center(pos.x + size * 0.5f, pos.y + size * 0.5f);
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+		const ImVec4 accent = active ? ImVec4(0.48f, 0.40f, 0.98f, 1.f) : colors.textMuted;
+		draw->AddCircleFilled(center, size * 0.49f, ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, hovered ? 0.20f : 0.12f)), 72);
+		draw->AddCircle(center, size * 0.49f, ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, 0.65f)), 72, 1.f);
+		draw->AddCircleFilled(center, size * 0.39f, ImGui::GetColorU32(colors.inputBg), 64);
+		draw->AddCircleFilled(center, size * 0.31f, ImGui::GetColorU32(colors.tileBg), 64);
+		const char* power = "⏻";
+		const ImVec2 powerSize = ImGui::CalcTextSize(power);
+		const ImVec2 labelSize = ImGui::CalcTextSize(label);
+		const float lineGap = 5.f;
+		const float contentH = powerSize.y + lineGap + labelSize.y;
+		const ImVec2 contentPos(center.x - powerSize.x * 0.5f, center.y - contentH * 0.5f);
+		draw->AddText(contentPos, ImGui::GetColorU32(accent), power);
+		draw->AddText({ center.x - labelSize.x * 0.5f, contentPos.y + powerSize.y + lineGap }, ImGui::GetColorU32(colors.textPrimary), label);
+		return clicked;
+	}
+
+	bool DrawStyledSelect(const char* id, int& selected, const char* const* options, int optionCount, const std::string& prefix, float width, const UiThemeColors& colors)
+	{
+		if (optionCount <= 0)
+			return false;
+		selected = (std::clamp)(selected, 0, optionCount - 1);
+		const std::string preview = prefix.empty() ? options[selected] : std::string(options[selected]) + "  ·  " + prefix;
+		ImGui::SetNextItemWidth(width);
+		ImGui::PushStyleColor(ImGuiCol_Text, colors.textPrimary);
+		ImGui::PushStyleColor(ImGuiCol_FrameBg, colors.inputBg);
+		ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, colors.navHover);
+		ImGui::PushStyleColor(ImGuiCol_FrameBgActive, colors.navActive);
+		ImGui::PushStyleColor(ImGuiCol_Border, colors.tileBorder);
+		ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.tileBg);
+		ImGui::PushStyleColor(ImGuiCol_Header, colors.navActive);
+		ImGui::PushStyleColor(ImGuiCol_HeaderHovered, colors.navHover);
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, UiMetrics::kCardRadius);
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.f, 6.f));
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
+		ImGui::SetNextWindowSizeConstraints({ width, 0.f }, { width, (std::min)(240.f, optionCount * 36.f + 16.f) });
+		const bool open = ImGui::BeginCombo(id, preview.c_str(), ImGuiComboFlags_NoArrowButton);
+		const ImVec2 min = ImGui::GetItemRectMin();
+		const ImVec2 max = ImGui::GetItemRectMax();
+		const float cx = max.x - 15.f;
+		const float cy = (min.y + max.y) * 0.5f;
+		ImGui::GetWindowDrawList()->AddTriangleFilled({ cx - 4.f, cy - 2.f }, { cx + 4.f, cy - 2.f }, { cx, cy + 3.f }, ImGui::GetColorU32(colors.textMuted));
+		bool changed = false;
+		if (open)
+		{
+			for (int i = 0; i < optionCount; ++i)
+			{
+				const bool isSelected = selected == i;
+				if (ImGui::Selectable(options[i], isSelected, ImGuiSelectableFlags_SpanAvailWidth, { 0.f, 32.f }))
+				{
+					selected = i;
+					changed = true;
+				}
+				if (isSelected)
+				{
+					const ImVec2 itemMin = ImGui::GetItemRectMin();
+					const ImVec2 itemMax = ImGui::GetItemRectMax();
+					ImGui::SetItemDefaultFocus();
+					const char* check = "✓";
+					const ImVec2 checkSize = ImGui::CalcTextSize(check);
+					ImGui::GetWindowDrawList()->AddText({ itemMax.x - checkSize.x - 12.f, itemMin.y + (32.f - checkSize.y) * 0.5f }, ImGui::GetColorU32(colors.textPrimary), check);
+				}
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::PopStyleVar(3);
+		ImGui::PopStyleColor(8);
+		return changed;
 	}
 
 	void DrawCountryFlagCell(const std::string& countryCode, float rowContentH)
@@ -441,6 +586,12 @@ namespace
 	{
 		if (expireUnix <= 0)
 			return {};
+		// Providers use either Unix seconds, milliseconds, or 2100 as an
+		// effectively unlimited-expiry sentinel.
+		if (expireUnix > 100000000000LL)
+			expireUnix /= 1000;
+		if (expireUnix >= 4102444800LL)
+			return "бессрочно";
 
 		const long long now = static_cast<long long>(std::time(nullptr));
 		const long long left = expireUnix - now;
@@ -465,6 +616,19 @@ namespace
 		}
 		const long long mins = (std::max)(1LL, left / 60);
 		snprintf(buf, sizeof buf, "осталось %lld мин.", mins);
+		return buf;
+	}
+
+	std::string FormatSubscriptionUpdated(long long updatedUnix)
+	{
+		if (updatedUnix <= 0)
+			return "Ещё не обновлялась";
+		const std::time_t value = static_cast<std::time_t>(updatedUnix);
+		std::tm local = {};
+		if (localtime_s(&local, &value) != 0)
+			return "Дата обновления неизвестна";
+		char buf[48] = {};
+		snprintf(buf, sizeof buf, "%02d.%02d.%04d %02d:%02d", local.tm_mday, local.tm_mon + 1, local.tm_year + 1900, local.tm_hour, local.tm_min);
 		return buf;
 	}
 
@@ -540,6 +704,126 @@ namespace
 	{
 		return cp == 0x231B || cp == 0x1F464 || cp == 0x1F4C4 || cp == 0x2757 || cp == 0x26A0
 			|| cp == 0x1F503 || cp == 0x2B50 || cp == 0x2605;
+	}
+
+	struct AnnounceToken
+	{
+		enum class Kind { Word, Space, Newline, Emoji } kind = Kind::Word;
+		std::string text;
+		uint32_t emoji = 0;
+		float width = 0.f;
+	};
+
+	std::string TruncateUtf8ToWidth(const char* text, float maxWidth)
+	{
+		if (!text || !text[0] || maxWidth <= 0.f)
+			return {};
+		const float fullWidth = ImGui::CalcTextSize(text).x;
+		if (fullWidth <= maxWidth)
+			return text;
+
+		const char* p = text;
+		const char* end = text + std::strlen(text);
+		const char* lastFit = text;
+		const char ellipsis[] = u8"…";
+		const float ellipsisWidth = ImGui::CalcTextSize(ellipsis).x;
+		if (maxWidth < ellipsisWidth)
+			return {};
+		const float textWidth = (std::max)(0.f, maxWidth - ellipsisWidth);
+		while (p < end)
+		{
+			uint32_t cp = 0;
+			if (!Utf8Next(p, end, cp))
+				break;
+			if (ImGui::CalcTextSize(text, p).x > textWidth)
+				break;
+			lastFit = p;
+		}
+		std::string result(text, lastFit);
+		result += ellipsis;
+		return result;
+	}
+
+	std::vector<AnnounceToken> TokenizeAnnounce(const char* text)
+	{
+		std::vector<AnnounceToken> tokens;
+		if (!text || !text[0])
+			return tokens;
+
+		const char* p = text;
+		const char* end = text + std::strlen(text);
+		while (p < end)
+		{
+			if (*p == '\n')
+			{
+				tokens.push_back({ AnnounceToken::Kind::Newline, {}, 0, 0.f });
+				++p;
+				continue;
+			}
+			const char* tokenStart = p;
+			uint32_t cp = 0;
+			if (!Utf8Next(p, end, cp))
+				break;
+			if (cp == 0xFE0F)
+				continue;
+			if (IsAnnounceEmoji(cp))
+			{
+				if (p < end && static_cast<unsigned char>(*p) == 0xEF)
+				{
+					const char* selector = p;
+					uint32_t selectorCp = 0;
+					if (Utf8Next(selector, end, selectorCp) && selectorCp == 0xFE0F)
+						p = selector;
+				}
+				tokens.push_back({ AnnounceToken::Kind::Emoji, {}, cp, 0.f });
+				continue;
+			}
+			if (cp == ' ' || cp == '\t' || cp == '\r')
+			{
+				while (p < end && (*p == ' ' || *p == '\t' || *p == '\r'))
+					++p;
+				AnnounceToken token;
+				token.kind = AnnounceToken::Kind::Space;
+				token.text.assign(tokenStart, p);
+				token.width = ImGui::CalcTextSize(token.text.c_str()).x;
+				tokens.push_back(std::move(token));
+				continue;
+			}
+
+			while (p < end)
+			{
+				if (*p == '\n' || *p == ' ' || *p == '\t' || *p == '\r')
+					break;
+				const char* next = p;
+				uint32_t nextCp = 0;
+				if (!Utf8Next(next, end, nextCp))
+					break;
+				if (nextCp == 0xFE0F)
+				{
+					p = next;
+					continue;
+				}
+				if (IsAnnounceEmoji(nextCp))
+					break;
+				p = next;
+			}
+			AnnounceToken token;
+			token.kind = AnnounceToken::Kind::Word;
+			token.text.assign(tokenStart, p);
+			token.width = ImGui::CalcTextSize(token.text.c_str()).x;
+			tokens.push_back(std::move(token));
+		}
+		return tokens;
+	}
+
+	float AnnounceEmojiGap(const std::vector<AnnounceToken>& tokens, size_t index)
+	{
+		if (index == 0)
+			return 0.f;
+		const auto prev = tokens[index - 1].kind;
+		const auto curr = tokens[index].kind;
+		return ((prev == AnnounceToken::Kind::Emoji && curr == AnnounceToken::Kind::Word)
+			|| (prev == AnnounceToken::Kind::Word && curr == AnnounceToken::Kind::Emoji)) ? 2.f : 0.f;
 	}
 
 	void DrawAnnounceEmojiIcon(ImDrawList* dl, ImVec2 center, float size, uint32_t cp)
@@ -664,42 +948,52 @@ namespace
 		const float fontSize = ImGui::GetFontSize();
 		const float emojiSize = fontSize * 1.05f;
 		const float lineH = ImGui::GetTextLineHeightWithSpacing();
-		const char* p = text;
-		const char* end = text + std::strlen(text);
+		const std::vector<AnnounceToken> tokens = TokenizeAnnounce(text);
 		float x = 0.f;
 		float maxX = 0.f;
 		int lines = 1;
-		while (p < end)
+		for (size_t i = 0; i < tokens.size(); ++i)
 		{
-			if (*p == '\n')
+			const AnnounceToken& token = tokens[i];
+			if (token.kind == AnnounceToken::Kind::Newline)
 			{
 				maxX = (std::max)(maxX, x);
 				x = 0.f;
 				++lines;
-				++p;
 				continue;
 			}
-			const char* cpStart = p;
-			uint32_t cp = 0;
-			if (!Utf8Next(p, end, cp))
-				break;
-			if (cp == 0xFE0F)
+			if (token.kind == AnnounceToken::Kind::Space && x <= 0.f)
 				continue;
-			float adv = 0.f;
-			if (IsAnnounceEmoji(cp))
-				adv = emojiSize + 1.f;
+			const float gap = AnnounceEmojiGap(tokens, i);
+			const float adv = token.kind == AnnounceToken::Kind::Emoji ? emojiSize : token.width;
+			if (wrapW > 0.f && x > 0.f && (token.kind != AnnounceToken::Kind::Word || token.width <= wrapW) && x + gap + adv > wrapW)
+			{
+				maxX = (std::max)(maxX, x);
+				x = 0.f;
+				++lines;
+			}
+			x += gap;
+			if (token.kind == AnnounceToken::Kind::Word && wrapW > 0.f && token.width > wrapW)
+			{
+				const char* p = token.text.c_str();
+				const char* end = p + token.text.size();
+				while (p < end)
+				{
+					const char* start = p;
+					uint32_t cp = 0;
+					Utf8Next(p, end, cp);
+					const float charW = ImGui::CalcTextSize(start, p).x;
+					if (x > 0.f && x + charW > wrapW)
+					{
+						maxX = (std::max)(maxX, x);
+						x = 0.f;
+						++lines;
+					}
+					x += charW;
+				}
+			}
 			else
-			{
-				const char* glyphEnd = p;
-				adv = ImGui::CalcTextSize(cpStart, glyphEnd).x;
-			}
-			if (wrapW > 0.f && x > 0.f && x + adv > wrapW)
-			{
-				maxX = (std::max)(maxX, x);
-				x = 0.f;
-				++lines;
-			}
-			x += adv;
+				x += adv;
 		}
 		maxX = (std::max)(maxX, x);
 		return { maxX, lines * lineH };
@@ -718,44 +1012,61 @@ namespace
 		const float emojiSize = fontSize * 1.05f;
 		const float lineH = ImGui::GetTextLineHeightWithSpacing();
 		ImFont* font = ImGui::GetFont();
-		const char* p = text;
-		const char* end = text + std::strlen(text);
+		const std::vector<AnnounceToken> tokens = TokenizeAnnounce(text);
 		float x = pos.x;
 		float y = pos.y;
-		while (p < end)
+		for (size_t i = 0; i < tokens.size(); ++i)
 		{
-			if (*p == '\n')
+			const AnnounceToken& token = tokens[i];
+			if (token.kind == AnnounceToken::Kind::Newline)
 			{
 				x = pos.x;
 				y += lineH;
-				++p;
 				continue;
 			}
-			const char* cpStart = p;
-			uint32_t cp = 0;
-			if (!Utf8Next(p, end, cp))
-				break;
-			if (cp == 0xFE0F)
+			if (token.kind == AnnounceToken::Kind::Space && x <= pos.x)
 				continue;
-			float adv = 0.f;
-			if (IsAnnounceEmoji(cp))
-				adv = emojiSize + 1.f;
-			else
-				adv = ImGui::CalcTextSize(cpStart, p).x;
-			if (wrapW > 0.f && x > pos.x && (x - pos.x) + adv > wrapW)
+			const float gap = AnnounceEmojiGap(tokens, i);
+			const float adv = token.kind == AnnounceToken::Kind::Emoji ? emojiSize : token.width;
+			if (wrapW > 0.f && x > pos.x && (token.kind != AnnounceToken::Kind::Word || token.width <= wrapW) && (x - pos.x) + gap + adv > wrapW)
 			{
 				x = pos.x;
 				y += lineH;
 			}
-			if (IsAnnounceEmoji(cp))
+			x += gap;
+			if (token.kind == AnnounceToken::Kind::Emoji)
 			{
-				DrawAnnounceEmojiIcon(dl, { x + emojiSize * 0.5f, y + fontSize * 0.55f }, emojiSize, cp);
-				x += adv;
+				DrawAnnounceEmojiIcon(dl, { x + emojiSize * 0.5f, y + fontSize * 0.55f }, emojiSize, token.emoji);
+				x += emojiSize;
+			}
+			else if (token.kind == AnnounceToken::Kind::Word && wrapW > 0.f && token.width > wrapW)
+			{
+				const char* p = token.text.c_str();
+				const char* end = p + token.text.size();
+				while (p < end)
+				{
+					const char* start = p;
+					uint32_t cp = 0;
+					Utf8Next(p, end, cp);
+					const float charW = ImGui::CalcTextSize(start, p).x;
+					if (x > pos.x && (x - pos.x) + charW > wrapW)
+					{
+						x = pos.x;
+						y += lineH;
+					}
+					dl->AddText(font, fontSize, { x, y }, textCol, start, p);
+					x += charW;
+				}
+			}
+			else if (token.kind == AnnounceToken::Kind::Word)
+			{
+				dl->AddText(font, fontSize, { x, y }, textCol, token.text.c_str(), token.text.c_str() + token.text.size());
+				x += token.width;
 			}
 			else
 			{
-				dl->AddText(font, fontSize, { x, y }, textCol, cpStart, p);
-				x += adv;
+				dl->AddText(font, fontSize, { x, y }, textCol, token.text.c_str(), token.text.c_str() + token.text.size());
+				x += token.width;
 			}
 		}
 	}
@@ -783,14 +1094,9 @@ namespace
 		(void)fonts;
 		if (appearAlpha < 0.02f)
 			return;
-
-		ImGui::PushStyleVar(ImGuiStyleVar_Alpha, appearAlpha);
-
 		const float cardW = width;
-		const float pad = 12.f;
-		const float avatar = 44.f;
-		const ImVec2 origin = ImGui::GetCursorScreenPos();
-		ImDrawList* dl = ImGui::GetWindowDrawList();
+		const float pad = 8.f;
+		const float avatar = 38.f;
 
 		const char* displayTitle =
 			!settings.subscriptionProfileTitle.empty()
@@ -803,8 +1109,15 @@ namespace
 			+ (std::max)(0LL, settings.subscriptionDownloadBytes);
 		const long long total = settings.subscriptionTotalBytes;
 		const bool hasTraffic = used > 0 || total > 0;
-
 		const std::string& announce = settings.subscriptionAnnounce;
+		const bool hasSupportUrl = !settings.subscriptionSupportUrl.empty();
+		if (!hasTraffic && remaining.empty() && announce.empty() && !hasSupportUrl)
+			return;
+
+		ImGui::Dummy(ImVec2(0.f, 4.f));
+		ImGui::PushStyleVar(ImGuiStyleVar_Alpha, appearAlpha);
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		ImDrawList* dl = ImGui::GetWindowDrawList();
 		const bool announceIsStructured =
 			announce.find('\n') != std::string::npos
 			|| announce.find(u8"👤") != std::string::npos
@@ -817,10 +1130,9 @@ namespace
 			: CalcAnnounceSizeWithEmoji(announce.c_str(), announceWrapW);
 
 		const float headerH = avatar + 4.f;
-		const float barBlockH = 28.f;
-		const float announceH = announce.empty() ? 0.f : announceSize.y + 10.f;
-		const float supportH = 34.f;
-		const float cardH = pad + headerH + barBlockH + announceH + supportH + pad;
+		const float barBlockH = (hasTraffic || !remaining.empty()) ? 24.f : 0.f;
+		const float announceH = announce.empty() ? 0.f : announceSize.y + 8.f;
+		const float cardH = pad + headerH + barBlockH + announceH + pad;
 
 		// No separate filled card — parent monolith provides the background.
 		ImGui::Dummy(ImVec2(cardW, cardH));
@@ -880,68 +1192,60 @@ namespace
 		}
 
 		ImGui::SetCursorScreenPos({ x + avatar + 12.f, y + 10.f });
+		const float titleStarSize = ImGui::GetFontSize() * 1.05f;
 		{
-			const float starSize = ImGui::GetFontSize() * 1.05f;
 			const ImVec2 starPos = ImGui::GetCursorScreenPos();
 			DrawAnnounceEmojiIcon(
 				dl,
-				{ starPos.x + starSize * 0.5f, starPos.y + ImGui::GetFontSize() * 0.55f },
-				starSize,
+				{ starPos.x + titleStarSize * 0.5f, starPos.y + ImGui::GetFontSize() * 0.55f },
+				titleStarSize,
 				0x2B50);
-			ImGui::Dummy(ImVec2(starSize + 2.f, ImGui::GetFontSize()));
+			ImGui::Dummy(ImVec2(titleStarSize + 2.f, ImGui::GetFontSize()));
 		}
 		ImGui::SameLine(0.f, 6.f);
+		const float supportLeft = origin.x + cardW - pad - (hasSupportUrl ? 126.f : 0.f);
+		const float textStartX = x + avatar + 12.f + titleStarSize + 2.f + 6.f;
+		const float titleWidth = (std::max)(0.f, (hasSupportUrl ? supportLeft - 8.f : origin.x + cardW - pad) - textStartX);
+		const std::string titleText = TruncateUtf8ToWidth(displayTitle, titleWidth);
 		ImGui::PushStyleColor(ImGuiCol_Text, colors.textPrimary);
-		ImGui::TextUnformatted(displayTitle);
+		ImGui::TextUnformatted(titleText.c_str());
 		ImGui::PopStyleColor();
+		if (hasSupportUrl)
+		{
+			ImGui::SetCursorScreenPos({ origin.x + cardW - pad - 118.f, y + 6.f });
+			if (UiCommon::SecondaryButton("Поддержка", ImVec2(118.f, 26.f), colors))
+				ShellExecuteA(nullptr, "open", settings.subscriptionSupportUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		}
 
 		y += headerH;
 		x = origin.x + pad;
 		const float barW = cardW - pad * 2.f;
-		dl->AddRectFilled(
-			{ x, y + 2.f },
-			{ x + barW, y + 8.f },
-			ImGui::GetColorU32(colors.inputBg),
-			3.f);
-		float trafficT = 0.f;
-		if (total > 0)
-			trafficT = (std::min)(1.f, static_cast<float>(used) / static_cast<float>(total));
-		// total<=0 => unlimited: keep bar empty (0 fill)
-		if (trafficT > 0.001f)
+		if (barBlockH > 0.f)
 		{
-			dl->AddRectFilled(
-				{ x, y + 2.f },
-				{ x + barW * trafficT, y + 8.f },
-				ImGui::GetColorU32(accents.ok),
-				3.f);
-		}
-
-		ImGui::SetCursorScreenPos({ x, y + 10.f });
-		ImGui::PushStyleColor(ImGuiCol_Text, colors.textMuted);
-		if (!remaining.empty())
-			ImGui::TextUnformatted(remaining.c_str());
-		if (hasTraffic)
-		{
-			char trafficBuf[96] = {};
+			dl->AddRectFilled({ x, y + 2.f }, { x + barW, y + 7.f }, ImGui::GetColorU32(colors.inputBg), 3.f);
+			float trafficT = 0.f;
 			if (total > 0)
+				trafficT = (std::min)(1.f, static_cast<float>(used) / static_cast<float>(total));
+			if (trafficT > 0.001f)
+				dl->AddRectFilled({ x, y + 2.f }, { x + barW * trafficT, y + 7.f }, ImGui::GetColorU32(accents.ok), 3.f);
+			ImGui::SetCursorScreenPos({ x, y + 9.f });
+			ImGui::PushStyleColor(ImGuiCol_Text, colors.textMuted);
+			if (!remaining.empty())
+				ImGui::TextUnformatted(remaining.c_str());
+			if (hasTraffic)
 			{
-				snprintf(
-					trafficBuf,
-					sizeof trafficBuf,
-					"%s / %s",
-					FormatBytesRu(used).c_str(),
-					FormatBytesRu(total).c_str());
+				char trafficBuf[96] = {};
+				if (total > 0)
+					snprintf(trafficBuf, sizeof trafficBuf, "%s / %s", FormatBytesRu(used).c_str(), FormatBytesRu(total).c_str());
+				else
+					snprintf(trafficBuf, sizeof trafficBuf, "%s / ∞", FormatBytesRu(used).c_str());
+				const float tw = ImGui::CalcTextSize(trafficBuf).x;
+				ImGui::SameLine(0.f, 0.f);
+				ImGui::SetCursorScreenPos({ origin.x + cardW - pad - tw, y + 9.f });
+				ImGui::TextUnformatted(trafficBuf);
 			}
-			else
-			{
-				snprintf(trafficBuf, sizeof trafficBuf, "%s / ∞", FormatBytesRu(used).c_str());
-			}
-			const float tw = ImGui::CalcTextSize(trafficBuf).x;
-			ImGui::SameLine(0.f, 0.f);
-			ImGui::SetCursorScreenPos({ origin.x + cardW - pad - tw, y + 10.f });
-			ImGui::TextUnformatted(trafficBuf);
+			ImGui::PopStyleColor();
 		}
-		ImGui::PopStyleColor();
 
 		y += barBlockH;
 		if (!announce.empty())
@@ -953,16 +1257,6 @@ namespace
 				announce.c_str(),
 				ImGui::GetColorU32(colors.textPrimary));
 			(void)announceIsStructured;
-		}
-
-		ImGui::SetCursorScreenPos({ x, origin.y + cardH - pad - 28.f });
-		if (UiCommon::SecondaryButton("Поддержка", ImVec2(118.f, 26.f), colors))
-		{
-			std::string url = settings.subscriptionSupportUrl;
-			if (url.empty())
-				url = settings.lastSubscriptionUrl;
-			if (!url.empty())
-				ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 		}
 
 		ImGui::SetCursorScreenPos({ origin.x, origin.y + cardH });
@@ -979,7 +1273,8 @@ namespace
 		bool& killSwitch,
 		float& killMix,
 		bool canUseKillSwitch,
-		const UiThemeColors& colors)
+		const UiThemeColors& colors,
+		bool showVpnToggle = true)
 	{
 		const float deltaTime = ImGui::GetIO().DeltaTime;
 		vpnMix = UiCommon::AnimateMix(vpnMix, vpnEnabled, deltaTime, 10.f);
@@ -993,16 +1288,16 @@ namespace
 		constexpr const char* kFixDiscordLabel = "Fix Discord";
 		const float toggleW = 40.f;
 		const float toggleH = 22.f;
-		const float checkBox = 18.f;
 		const float labelW = ImGui::CalcTextSize(kVpnLabel).x;
 		const float fixLabelW = ImGui::CalcTextSize(kFixDiscordLabel).x;
 		const float gap = 8.f;
 		const float blockGap = 14.f;
 
 		const float vpnBlockW = labelW + gap + toggleW;
-		const float fixBlockW = fixLabelW + gap + checkBox;
+		const float fixBlockW = fixLabelW + gap + toggleW;
 		const float killLabelW = ImGui::CalcTextSize("Kill Switch").x;
-		const float rightBlockW = fixBlockW + 2.f * blockGap + killLabelW + gap + toggleW + vpnBlockW;
+		const float rightBlockW = fixBlockW + 2.f * blockGap + killLabelW + gap + toggleW
+			+ (showVpnToggle ? blockGap + vpnBlockW : 0.f);
 
 		float x = start.x + width - rightBlockW;
 		bool fixChanged = false;
@@ -1014,15 +1309,17 @@ namespace
 		ImGui::PopStyleColor();
 		x += fixLabelW + gap;
 
-		ImGui::SetCursorScreenPos({
-			x,
-			rowY + (ImGui::GetFrameHeight() - checkBox) * 0.5f
-		});
-		fixChanged = UiCommon::StyledCheckbox("##fix_discord", &fixDiscord, colors);
+		ImGui::SetCursorScreenPos({ x, rowY + (ImGui::GetFrameHeight() - toggleH) * 0.5f });
+		float fixMix = fixDiscord ? 1.f : 0.f;
+		if (UiCommon::ToggleSwitch("##fix_discord", fixMix, colors))
+		{
+			fixDiscord = !fixDiscord;
+			fixChanged = true;
+		}
 		UiCommon::SetItemTooltip(
 			"Прогоняет Discord (домены, голос UDP и Discord.exe)\n"
 			"через VPN на любой стратегии RUv1.");
-		x += checkBox + blockGap;
+		x += toggleW + blockGap;
 		ImGui::SetCursorScreenPos({ x, rowY });
 		ImGui::AlignTextToFramePadding();
 		ImGui::TextUnformatted("Kill Switch");
@@ -1033,20 +1330,22 @@ namespace
 			killSwitch = !killSwitch;
 		ImGui::EndDisabled();
 		x += toggleW + blockGap;
+		if (showVpnToggle)
+		{
+			ImGui::SetCursorScreenPos({ x, rowY });
+			ImGui::PushStyleColor(ImGuiCol_Text, colors.textPrimary);
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted(kVpnLabel);
+			ImGui::PopStyleColor();
+			x += labelW + gap;
 
-		ImGui::SetCursorScreenPos({ x, rowY });
-		ImGui::PushStyleColor(ImGuiCol_Text, colors.textPrimary);
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextUnformatted(kVpnLabel);
-		ImGui::PopStyleColor();
-		x += labelW + gap;
-
-		ImGui::SetCursorScreenPos({
-			x,
-			rowY + (ImGui::GetFrameHeight() - toggleH) * 0.5f
-		});
-		if (UiCommon::ToggleSwitch("##vpn_enable", vpnMix, colors))
-			vpnEnabled = !vpnEnabled;
+			ImGui::SetCursorScreenPos({
+				x,
+				rowY + (ImGui::GetFrameHeight() - toggleH) * 0.5f
+			});
+			if (UiCommon::ToggleSwitch("##vpn_enable", vpnMix, colors))
+				vpnEnabled = !vpnEnabled;
+		}
 
 		ImGui::SetCursorScreenPos(start);
 		wchar_t iconWide[] = { static_cast<wchar_t>(0xf0ac), 0 };
@@ -1061,12 +1360,12 @@ namespace
 		if (iconFont)
 			ImGui::PopFont();
 		ImGui::SameLine(0.f, 8.f);
-		ImGui::TextUnformatted("Серверы");
+		ImGui::TextUnformatted("VPN");
 		ImGui::PopStyleColor();
 
 		ImGui::SetCursorScreenPos({ start.x, start.y + lineH + 2.f });
 		ImGui::PushStyleColor(ImGuiCol_Text, colors.textMuted);
-		ImGui::TextUnformatted("Импорт, тестирование и выбор VPN-профилей.");
+		ImGui::TextUnformatted("Подписки, серверы и параметры подключения.");
 		ImGui::PopStyleColor();
 
 		const float headerH = lineH * 2.f + 2.f + UiMetrics::kSectionGap;
@@ -1431,6 +1730,7 @@ void UiVpnPage::ApplySubscriptionMetaToSettings(VpnStoreSettings& settings, cons
 		return;
 
 	settings.subscriptionExpireUnix = meta.subscriptionExpireUnix;
+	settings.subscriptionUpdatedUnix = static_cast<long long>(std::time(nullptr));
 	settings.subscriptionUploadBytes = meta.subscriptionUploadBytes;
 	settings.subscriptionDownloadBytes = meta.subscriptionDownloadBytes;
 	settings.subscriptionTotalBytes = meta.subscriptionTotalBytes;
@@ -2904,7 +3204,16 @@ void UiVpnPage::DeleteSelectedServer()
 		return;
 	}
 
-	DeleteGroupServers(selected);
+	RequestDeleteGroup(selected, "выбранные серверы");
+}
+
+void UiVpnPage::RequestDeleteGroup(const std::vector<int>& indices, const std::string& label)
+{
+	if (indices.empty())
+		return;
+	m_pendingDeleteGroupIndices = indices;
+	m_pendingDeleteGroupLabel = label.empty() ? "группу" : label;
+	m_openDeleteGroupModal = true;
 }
 
 void UiVpnPage::DeleteGroupServers(const std::vector<int>& indices)
@@ -3039,7 +3348,11 @@ void UiVpnPage::ExportRuntimeConfig(int nodeIndex)
 	}
 	std::string body((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 	if (VpnNodeProbe::CopyUtf8ToClipboard(body))
-		SetToolbarStatus("Runtime config.yaml скопирован в буфер.");
+	{
+		// Silent tray balloon instead of toolbar status.
+		if (m_window)
+			m_window->NotifyTrayBalloon(L"AntiZapret", L"Runtime config.yaml скопирован в буфер.");
+	}
 	else
 		SetToolbarStatus("Конфиг собран, но буфер недоступен.");
 }
@@ -3066,6 +3379,29 @@ bool UiVpnPage::HasActiveServer() const
 	return m_activeIndex >= 0 && m_activeIndex < static_cast<int>(m_nodes.size());
 }
 
+int UiVpnPage::GetActiveServerPingMs() const
+{
+	if (m_activeIndex < 0 || m_activeIndex >= static_cast<int>(m_nodes.size()))
+		return -1;
+	return m_nodes[static_cast<size_t>(m_activeIndex)].pingMs;
+}
+
+std::string UiVpnPage::GetActiveSubscriptionTrafficLabel() const
+{
+	if (m_activeIndex < 0 || m_activeIndex >= static_cast<int>(m_nodes.size()))
+		return "Трафик подписки: —";
+	const VpnNode& node = m_nodes[static_cast<size_t>(m_activeIndex)];
+	VpnStore::SubscriptionCards cards;
+	VpnStoreSettings globalSettings;
+	m_store.LoadSettings(globalSettings, &cards);
+	const auto card = cards.find(node.sourceUrl);
+	if (card == cards.end())
+		return "Трафик подписки: —";
+	const long long used = (std::max)(0LL, card->second.subscriptionDownloadBytes) + (std::max)(0LL, card->second.subscriptionUploadBytes);
+	return "Подписка: " + FormatBytesRu(used) + " / "
+		+ (card->second.subscriptionTotalBytes > 0 ? FormatBytesRu(card->second.subscriptionTotalBytes) : "∞");
+}
+
 std::string UiVpnPage::GetActiveServerLabel() const
 {
 	if (!HasActiveServer())
@@ -3083,6 +3419,15 @@ std::string UiVpnPage::GetActiveServerShareUri() const
 	if (!HasActiveServer())
 		return {};
 	return m_nodes[static_cast<size_t>(m_activeIndex)].originalUri;
+}
+
+void UiVpnPage::RequestPingActiveServer()
+{
+	EnsureStoreLoaded();
+	if (!HasActiveServer() || m_pingRunning.load())
+		return;
+	SelectOnly(m_activeIndex);
+	StartPing(true);
 }
 
 void UiVpnPage::SetWorkModeFromTray(int workMode)
@@ -3291,12 +3636,680 @@ void UiVpnPage::DrawContent(ThemeManager& theme, FontManager& fonts, float width
 	}
 
 	if (m_view == View::List)
-		DrawListView(theme, fonts, width, wheelMultiplier);
+		DrawHappLayout(theme, fonts, width, wheelMultiplier);
 	else
 		DrawDetailView(theme, fonts, width);
 
 	style.HoverDelayNormal = prevHoverDelay;
+
+	// Delete group confirmation modal
+	if (m_openDeleteGroupModal)
+	{
+		ImGui::OpenPopup("Удалить группу?##vpn_delete_group");
+		m_openDeleteGroupModal = false;
+	}
+	const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+	ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	ImGui::SetNextWindowSize(ImVec2(420.f, 0.f), ImGuiCond_Appearing);
+	if (ImGui::BeginPopupModal("Удалить группу?##vpn_delete_group", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove))
+	{
+		ImGui::TextWrapped("Удалить %s (%d сервер(ов))? Это действие нельзя отменить.",
+			m_pendingDeleteGroupLabel.empty() ? "группу" : m_pendingDeleteGroupLabel.c_str(),
+			static_cast<int>(m_pendingDeleteGroupIndices.size()));
+		ImGui::Dummy(ImVec2(0.f, 8.f));
+		if (UiCommon::AccentButton("Удалить", { 120.f, 30.f }, UiCommon::FixedStopAccent(), theme.GetColors()))
+		{
+			DeleteGroupServers(m_pendingDeleteGroupIndices);
+			m_pendingDeleteGroupIndices.clear();
+			m_pendingDeleteGroupLabel.clear();
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SameLine();
+		if (UiCommon::SecondaryButton("Отмена", { 120.f, 30.f }, theme.GetColors()))
+		{
+			m_pendingDeleteGroupIndices.clear();
+			m_pendingDeleteGroupLabel.clear();
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
+
 	SyncVpnRuntime();
+}
+
+void UiVpnPage::DrawHappLayout(ThemeManager& theme, FontManager& fonts, float width, float wheelMultiplier)
+{
+	const UiThemeColors colors = theme.GetColors();
+	const UiAccentColors accents = theme.GetAccents();
+	(void)width;
+	const float gap = UiMetrics::kGridGap;
+	const float contentW = ImGui::GetContentRegionAvail().x;
+	const bool previousKillSwitch = m_killSwitch;
+	if (DrawServersPageHeader(fonts, contentW, m_vpnEnabled, m_vpnMix, m_fixDiscord, m_killSwitch, m_killSwitchMix, m_transportMode == 1, colors, false))
+	{
+		SaveStore();
+		SyncDiscordRouteWithFixDiscord();
+	}
+	if (previousKillSwitch != m_killSwitch)
+	{
+		SaveStore();
+		if (!m_killSwitch && m_manager && m_manager->IsKillSwitchArmed())
+			m_manager->RequestStop(true);
+	}
+	ImGui::Dummy({ 0.f, 4.f });
+	DrawVpnModulesUpdateRow(m_manager, colors, accents);
+	const bool compact = contentW < 760.f;
+	const float leftW = compact ? contentW : (contentW - gap) * 0.46f;
+	const ImVec2 contentSize = ImGui::GetContentRegionAvail();
+	const float availableH = (std::max)(0.f, contentSize.y - 12.f);
+	const float leftH = compact ? (availableH - gap) * 0.44f : availableH;
+	const float rightH = compact ? availableH - leftH - gap : availableH;
+	const bool running = m_manager && m_manager->IsRunning();
+	const bool busy = m_importRunning.load();
+	const ImGuiIO& io = ImGui::GetIO();
+	if (!busy && !io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V))
+		StartImportFromClipboard();
+
+	ImGui::PushStyleColor(ImGuiCol_ChildBg, colors.tileBg);
+
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.f, 12.f));
+	const bool leftVisible = ImGui::BeginChild("##vpn_happ_left", { leftW, leftH }, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+	if (leftVisible)
+	{
+		ImGui::TextUnformatted("Подписки и серверы");
+		const float actionButtonW = 34.f;
+		const float searchGap = 8.f;
+		const float searchW = (std::max)(120.f, ImGui::GetContentRegionAvail().x - actionButtonW - searchGap);
+		ImGui::SetNextItemWidth(searchW);
+		UiCommon::PushInputStyle(colors);
+		if (ImGui::InputTextWithHint("##vpn_happ_search", "Поиск серверов и групп", m_search, sizeof m_search))
+			ClearSelection();
+		UiCommon::PopInputStyle();
+		ImGui::SameLine(0.f, searchGap);
+		if (HeaderIconButton(fonts, 0xE712, "vpn_actions", "Действия с выбранным сервером", colors, { actionButtonW, 30.f }))
+			ImGui::OpenPopup("##vpn_actions_menu");
+		if (ImGui::BeginPopup("##vpn_actions_menu"))
+		{
+			const bool hasActive = HasActiveServer();
+			if (ImGui::MenuItem("Проверить ping активного", nullptr, false, hasActive && !m_pingRunning.load()))
+			{
+				SelectOnly(m_activeIndex);
+				StartPing(true);
+			}
+			if (ImGui::MenuItem("Тест скорости активного", nullptr, false, hasActive && !m_speedRunning.load()))
+			{
+				SelectOnly(m_activeIndex);
+				StartSpeedTest(true);
+			}
+			if (ImGui::MenuItem("Экспорт JSON", nullptr, false, hasActive)) ExportOutboundJson(m_activeIndex);
+			if (ImGui::MenuItem("Копировать runtime конфиг", nullptr, false, hasActive)) ExportRuntimeConfig(m_activeIndex);
+			ImGui::Separator();
+			if (ImGui::MenuItem("Переместить активный выше", nullptr, false, hasActive && m_activeIndex > 0 && !AnyProbeBusy()))
+			{
+				std::swap(m_nodes[static_cast<size_t>(m_activeIndex)], m_nodes[static_cast<size_t>(m_activeIndex - 1)]);
+				--m_activeIndex;
+				SaveStore();
+			}
+			if (ImGui::MenuItem("Переместить активный ниже", nullptr, false, hasActive && m_activeIndex + 1 < static_cast<int>(m_nodes.size()) && !AnyProbeBusy()))
+			{
+				std::swap(m_nodes[static_cast<size_t>(m_activeIndex)], m_nodes[static_cast<size_t>(m_activeIndex + 1)]);
+				++m_activeIndex;
+				SaveStore();
+			}
+			ImGui::Separator();
+			if (ImGui::MenuItem("Удалить активный сервер", nullptr, false, hasActive && !AnyProbeBusy()))
+			{
+				SelectOnly(m_activeIndex);
+				DeleteSelectedServer();
+			}
+			ImGui::EndPopup();
+		}
+		const float half = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
+		if (UiCommon::AccentButton("Из буфера", { half, 30.f }, UiCommon::FixedStartAccent(), colors, !busy))
+			StartImportFromClipboard();
+		ImGui::SameLine(0.f, gap);
+		if (UiCommon::SecondaryButton("Вставить вручную", { half, 30.f }, colors, !busy))
+			ImGui::OpenPopup("Добавить подписку или конфиг##vpn_manual_import");
+		std::string importStatus;
+		{
+			std::lock_guard<std::mutex> lock(m_importMutex);
+			importStatus = m_importStatus;
+		}
+		if (!importStatus.empty())
+		{
+			const bool failed = importStatus.find("не удался") != std::string::npos
+				|| importStatus.find("ошиб") != std::string::npos
+				|| importStatus.find("не удалось") != std::string::npos
+				|| importStatus.find("не распозн") != std::string::npos
+				|| importStatus.find("уже есть") != std::string::npos;
+			ImGui::PushStyleColor(ImGuiCol_Text, failed ? accents.fail : accents.ok);
+			ImGui::TextWrapped("%s", importStatus.c_str());
+			ImGui::PopStyleColor();
+		}
+		std::string toolbarStatus;
+		{
+			std::lock_guard<std::mutex> lock(m_probeMutex);
+			toolbarStatus = m_toolbarStatus;
+		}
+		const bool isProbeStatus = toolbarStatus.find("ping") != std::string::npos
+			|| toolbarStatus.find("Ping") != std::string::npos
+			|| toolbarStatus.find("пинг") != std::string::npos
+			|| toolbarStatus.find("пинга") != std::string::npos;
+		if (!toolbarStatus.empty() && !isProbeStatus)
+		{
+			const bool failed = toolbarStatus.find("не распозн") != std::string::npos
+				|| toolbarStatus.find("уже есть") != std::string::npos
+				|| toolbarStatus.find("ошиб") != std::string::npos;
+			ImGui::PushStyleColor(ImGuiCol_Text, failed ? accents.fail : accents.ok);
+			ImGui::TextWrapped("%s", toolbarStatus.c_str());
+			ImGui::PopStyleColor();
+		}
+		if (ImGui::BeginPopupModal("Добавить подписку или конфиг##vpn_manual_import", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			if (m_manualImportPending && m_importRunning.load())
+			{
+				const float radius = 8.f;
+				const ImVec2 spinnerPos = ImGui::GetCursorScreenPos();
+				ImGui::Dummy({ 22.f, 22.f });
+				const float phase = static_cast<float>(ImGui::GetTime()) * 4.5f;
+				ImDrawList* spinnerDraw = ImGui::GetWindowDrawList();
+				spinnerDraw->PathClear();
+				spinnerDraw->PathArcTo({ spinnerPos.x + radius + 3.f, spinnerPos.y + radius + 3.f }, radius, phase, phase + 4.7f, 24);
+				spinnerDraw->PathStroke(ImGui::GetColorU32(colors.navActive), 0, 2.5f);
+				ImGui::SameLine(0.f, 8.f);
+				ImGui::TextUnformatted("Загружаю и разбираю конфигурацию…");
+			}
+			else if (m_manualImportPending)
+			{
+				std::string result;
+				{
+					std::lock_guard<std::mutex> lock(m_importMutex);
+					result = m_importStatus;
+				}
+				ImGui::TextWrapped("%s", result.c_str());
+				if (UiCommon::AccentButton("Готово", { 120.f, 30.f }, UiCommon::FixedStartAccent(), colors))
+				{
+					m_manualImportPending = false;
+					ImGui::CloseCurrentPopup();
+				}
+			}
+			else
+			{
+				ImGui::TextWrapped("Вставьте URL подписки или одну/несколько ссылок VLESS, VMess, Trojan, Shadowsocks, Hysteria2.");
+				UiCommon::PushInputStyle(colors);
+				ImGui::InputTextMultiline("##vpn_manual_text", m_manualImportText, sizeof m_manualImportText, { 560.f, 190.f }, ImGuiInputTextFlags_AllowTabInput);
+				UiCommon::PopInputStyle();
+				if (UiCommon::AccentButton("Добавить", { 120.f, 30.f }, UiCommon::FixedStartAccent(), colors, !busy && m_manualImportText[0] != '\0'))
+				{
+					StartImportFromText(m_manualImportText, "Ручной импорт");
+					m_manualImportText[0] = '\0';
+					m_manualImportPending = true;
+				}
+				ImGui::SameLine();
+				if (UiCommon::SecondaryButton("Отмена", { 100.f, 30.f }, colors))
+					ImGui::CloseCurrentPopup();
+			}
+			ImGui::EndPopup();
+		}
+
+		ImGui::Dummy({ 0.f, 10.f });
+		ImGui::PushStyleColor(ImGuiCol_ChildBg, colors.bg);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.f, 8.f));
+		ImGui::BeginChild("##vpn_happ_server_list", { 0.f, 0.f }, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_None);
+		std::vector<std::string> groups;
+		VpnStore::SubscriptionCards subscriptionCards;
+		VpnStoreSettings uiSettings;
+		m_store.LoadSettings(uiSettings, &subscriptionCards);
+		(void)uiSettings;
+		for (const VpnNode& node : m_nodes)
+		{
+			const std::string group = node.group.empty() ? "Imported" : node.group;
+			if (std::find(groups.begin(), groups.end(), group) == groups.end())
+				groups.push_back(group);
+		}
+		if (groups.empty())
+		{
+			ImGui::Dummy({ 0.f, 16.f });
+			ImGui::TextWrapped("Добавьте ссылку подписки или конфигурацию — серверы появятся здесь.");
+		}
+		std::vector<int> deleteGroupIndices;
+		bool openConfigEditor = false;
+		for (const std::string& group : groups)
+		{
+			std::vector<int> indices;
+			std::string source;
+			for (int i = 0; i < static_cast<int>(m_nodes.size()); ++i)
+			{
+				const VpnNode& node = m_nodes[static_cast<size_t>(i)];
+				if ((node.group.empty() ? "Imported" : node.group) != group)
+					continue;
+				if ((!m_search[0] || GroupMatchesSearch(group, m_search) || MatchesSearch(node, m_search)))
+				{
+					indices.push_back(i);
+					if (source.empty()) source = node.sourceUrl;
+				}
+			}
+			if (indices.empty()) continue;
+			ImGui::Dummy({ 0.f, 5.f });
+			const ImVec2 subscriptionCardMin = ImGui::GetCursorScreenPos();
+			const float subscriptionCardW = ImGui::GetContentRegionAvail().x;
+			ImDrawList* subscriptionDraw = ImGui::GetWindowDrawList();
+			ImDrawListSplitter subscriptionSplitter;
+			subscriptionSplitter.Split(subscriptionDraw, 2);
+			subscriptionSplitter.SetCurrentChannel(subscriptionDraw, 1);
+			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 8.f);
+			ImGui::PushID(group.c_str());
+			char groupLabel[256] = {};
+			const auto groupCard = subscriptionCards.find(source);
+			const VpnStoreSettings* cardSettings = groupCard != subscriptionCards.end() ? &groupCard->second : nullptr;
+			const std::string profileTitle = SubscriptionDisplayName(cardSettings, group, source);
+			snprintf(groupLabel, sizeof groupLabel, "%s  ·  %zu серверов", profileTitle.c_str(), indices.size());
+			const ImGuiID expandedKey = ImGui::GetID("##group_expanded");
+			ImGuiStorage* groupStorage = ImGui::GetStateStorage();
+			bool open = groupStorage->GetBool(expandedKey, true);
+			const ImVec2 groupHeaderPos = ImGui::GetCursorScreenPos();
+			// Keep the action buttons inset from the card edge, like the group title.
+			const float groupHeaderW = (std::max)(0.f, ImGui::GetContentRegionAvail().x - 8.f);
+			const float groupHeaderH = 32.f;
+			const bool groupHasDownHost = std::any_of(indices.begin(), indices.end(), [this](int i) {
+				return i >= 0 && i < static_cast<int>(m_nodes.size()) && m_nodes[static_cast<size_t>(i)].alive == 0;
+			});
+			const float actionWidth = (source.empty() ? 0.f : 30.f) + 30.f + (groupHasDownHost ? 24.f : 0.f);
+			const bool toggleGroup = ImGui::InvisibleButton("##group_toggle", { groupHeaderW - actionWidth, groupHeaderH });
+			if (toggleGroup)
+			{
+				open = !open;
+				groupStorage->SetBool(expandedKey, open);
+			}
+			const bool headerHovered = ImGui::IsItemHovered();
+			ImDrawList* headerDraw = ImGui::GetWindowDrawList();
+			const ImVec4 headerColor = headerHovered ? colors.navHover : colors.inputBg;
+			headerDraw->AddRectFilled(groupHeaderPos, { groupHeaderPos.x + groupHeaderW, groupHeaderPos.y + groupHeaderH }, ImGui::GetColorU32(headerColor), 7.f);
+			const ImVec2 chevronCenter(groupHeaderPos.x + 16.f, groupHeaderPos.y + groupHeaderH * 0.5f);
+			if (open)
+				headerDraw->AddTriangleFilled({ chevronCenter.x - 4.f, chevronCenter.y - 2.f }, { chevronCenter.x + 4.f, chevronCenter.y - 2.f }, { chevronCenter.x, chevronCenter.y + 3.f }, ImGui::GetColorU32(colors.textMuted));
+			else
+				headerDraw->AddTriangleFilled({ chevronCenter.x - 2.f, chevronCenter.y - 4.f }, { chevronCenter.x - 2.f, chevronCenter.y + 4.f }, { chevronCenter.x + 3.f, chevronCenter.y }, ImGui::GetColorU32(colors.textMuted));
+			ImGui::GetWindowDrawList()->AddText({ groupHeaderPos.x + 29.f, groupHeaderPos.y + (groupHeaderH - ImGui::GetTextLineHeight()) * 0.5f }, ImGui::GetColorU32(colors.textPrimary), groupLabel);
+			ImGui::SameLine(0.f, 0.f);
+			if (groupHasDownHost)
+			{
+				const ImVec2 alertPos = ImGui::GetCursorScreenPos();
+				const bool alertHovered = ImGui::InvisibleButton("##group_host_alert", { 24.f, groupHeaderH });
+				(void)alertHovered;
+				ImDrawList* alertDraw = ImGui::GetWindowDrawList();
+				const ImVec2 center(alertPos.x + 12.f, alertPos.y + groupHeaderH * 0.5f);
+				const ImU32 alertColor = ImGui::GetColorU32(ImVec4(1.f, 0.68f, 0.16f, 1.f));
+				alertDraw->AddTriangle({ center.x, center.y - 7.f }, { center.x - 7.f, center.y + 6.f }, { center.x + 7.f, center.y + 6.f }, alertColor, 1.5f);
+				alertDraw->AddLine({ center.x, center.y - 2.f }, { center.x, center.y + 1.f }, alertColor, 1.5f);
+				alertDraw->AddCircleFilled({ center.x, center.y + 4.f }, 0.9f, alertColor);
+				UiCommon::SetItemTooltip("Хост не найден");
+				ImGui::SameLine(0.f, 0.f);
+			}
+			if (!source.empty())
+			{
+				if (HeaderIconButton(fonts, 0xE72C, "refresh_subscription", "Обновить подписку", colors, { 30.f, groupHeaderH }, !busy))
+					StartRefreshSubscriptions(source);
+				ImGui::SameLine(0.f, 4.f);
+			}
+			if (HeaderIconButton(fonts, 0xE712, "group_actions", "Действия подписки", colors, { 30.f, groupHeaderH }))
+				ImGui::OpenPopup("##vpn_group_actions");
+			if (ImGui::BeginPopup("##vpn_group_actions"))
+			{
+				if (ImGui::MenuItem("Проверить ping группы", nullptr, false, !m_pingRunning.load()))
+					StartPingIndices(indices, group);
+				if (ImGui::MenuItem("Тест скорости группы", nullptr, false, !m_speedRunning.load()))
+					StartSpeedTestIndices(indices, group);
+				if (ImGui::MenuItem("Удалить группу", nullptr, false, !AnyProbeBusy()))
+					deleteGroupIndices = indices;
+				ImGui::EndPopup();
+			}
+			if (open)
+			{
+				VpnStoreSettings providerSettings;
+				providerSettings.lastSubscriptionUrl = source;
+				const auto providerCard = subscriptionCards.find(source);
+				if (providerCard != subscriptionCards.end())
+					providerSettings = providerCard->second;
+				if (providerCard != subscriptionCards.end() && providerSettings.subscriptionUpdatedUnix > 0)
+				{
+					ImGui::Dummy({ 0.f, 5.f });
+					ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 5.f);
+					ImGui::TextDisabled("Обновлено  ·  %s", FormatSubscriptionUpdated(providerSettings.subscriptionUpdatedUnix).c_str());
+				}
+				if (!source.empty() && providerCard != subscriptionCards.end())
+				{
+					DrawSubscriptionProviderCard(
+						fonts,
+						ImGui::GetContentRegionAvail().x,
+						profileTitle.c_str(),
+						providerSettings,
+						colors,
+						accents,
+						1.f);
+				}
+				for (int i : indices)
+				{
+					const VpnNode& node = m_nodes[static_cast<size_t>(i)];
+					const std::string subtitle = FormatNodeSubtitle(node);
+					ImGui::PushID(i);
+					const bool selected = i == m_activeIndex;
+					const ImVec2 rowStart = ImGui::GetCursorScreenPos();
+					const float rowW = ImGui::GetContentRegionAvail().x;
+					const float rowH = 40.f;
+					const float menuW = 34.f;
+					const float editW = 30.f;
+					const float pingW = 34.f;
+					const float selectW = (std::max)(72.f, rowW - editW - menuW - pingW);
+					const bool clicked = ImGui::InvisibleButton("##vpn_node_select", { selectW, rowH });
+					const bool hovered = ImGui::IsItemHovered();
+					ImGui::SameLine(0.f, 0.f);
+					const bool pingClicked = ImGui::InvisibleButton("##vpn_node_quick_ping", { pingW, rowH });
+					const bool pingHovered = ImGui::IsItemHovered();
+					const ImVec2 pingMin = ImGui::GetItemRectMin();
+					const ImVec2 pingMax = ImGui::GetItemRectMax();
+					const ImVec2 pingCenter((pingMin.x + pingMax.x) * 0.5f, (pingMin.y + pingMax.y) * 0.5f);
+					ImDrawList* pingDraw = ImGui::GetWindowDrawList();
+					const ImU32 pingColor = ImGui::GetColorU32(pingHovered ? colors.textPrimary : colors.textMuted);
+					pingDraw->PathClear();
+					pingDraw->PathArcTo(pingCenter, 7.f, 3.65f, 5.78f, 16);
+					pingDraw->PathStroke(pingColor, 0, 1.5f);
+					pingDraw->AddLine(pingCenter, { pingCenter.x + 4.f, pingCenter.y - 4.f }, pingColor, 1.5f);
+					pingDraw->AddCircleFilled(pingCenter, 1.5f, pingColor);
+					UiCommon::SetItemTooltip("Проверить пинг этого сервера");
+					ImGui::SameLine(0.f, 0.f);
+					bool editClicked = ImGui::InvisibleButton("##vpn_node_edit", { editW, rowH });
+					const bool editHovered = ImGui::IsItemHovered();
+					ImGui::SameLine(0.f, 0.f);
+					const bool menuClicked = ImGui::InvisibleButton("##vpn_node_menu", { menuW, rowH });
+					const bool menuHovered = ImGui::IsItemHovered();
+					ImDrawList* rowDraw = ImGui::GetWindowDrawList();
+					const ImVec4 rowColor = selected ? colors.navActive : (hovered || pingHovered || editHovered || menuHovered ? colors.navHover : colors.inputBg);
+					rowDraw->AddRectFilled(rowStart, { rowStart.x + rowW, rowStart.y + rowH - 2.f }, ImGui::GetColorU32(rowColor), 5.f);
+					if (selected)
+						rowDraw->AddRectFilled(rowStart, { rowStart.x + 3.f, rowStart.y + rowH - 2.f }, ImGui::GetColorU32(accents.ok), 3.f);
+					std::string flagCountry = node.country;
+					if (flagCountry.empty() && !node.server.empty())
+						flagCountry = VpnGeo::GetCachedCountryCode(node.server);
+					const ImTextureID flag = flagCountry.empty() ? 0 : VpnFlagIcons::Instance().GetFlagTexture(flagCountry);
+					if (flag == 0 && !flagCountry.empty())
+						VpnFlagIcons::Instance().RequestFlag(flagCountry);
+					if (flag != 0)
+					{
+						const ImVec2 flagMin(rowStart.x + 12.f, rowStart.y + 12.f);
+						const ImVec2 flagMax(flagMin.x + 16.f, flagMin.y + 16.f);
+						rowDraw->AddCircleFilled({ flagMin.x + 8.f, flagMin.y + 8.f }, 8.f, ImGui::GetColorU32(colors.tileBg), 24);
+						rowDraw->AddImageRounded(ImTextureRef(flag), flagMin, flagMax, { 0.f, 0.f }, { 1.f, 1.f }, IM_COL32(255, 255, 255, 255), 8.f);
+					}
+					const float textX = rowStart.x + (flag != 0 ? 36.f : 12.f);
+					rowDraw->AddText({ textX, rowStart.y + 3.f }, ImGui::GetColorU32(colors.textPrimary), node.name.c_str());
+					rowDraw->AddText({ textX, rowStart.y + 20.f }, ImGui::GetColorU32(colors.textMuted), subtitle.c_str());
+					const ImU32 editColor = ImGui::GetColorU32(editHovered ? colors.textPrimary : colors.textMuted);
+					const ImVec2 chevronCenter(rowStart.x + rowW - menuW - editW * 0.5f, rowStart.y + rowH * 0.5f);
+					rowDraw->AddLine({ chevronCenter.x - 2.f, chevronCenter.y - 4.f }, { chevronCenter.x + 2.f, chevronCenter.y }, editColor, 1.5f);
+					rowDraw->AddLine({ chevronCenter.x + 2.f, chevronCenter.y }, { chevronCenter.x - 2.f, chevronCenter.y + 4.f }, editColor, 1.5f);
+					const ImU32 menuColor = ImGui::GetColorU32(menuHovered ? colors.textPrimary : colors.textMuted);
+					const float dotsX = rowStart.x + rowW - menuW * 0.5f;
+					for (int dot = -1; dot <= 1; ++dot)
+						rowDraw->AddCircleFilled({ dotsX, rowStart.y + rowH * 0.5f + dot * 4.f }, 1.5f, menuColor, 8);
+					if (clicked)
+						SetActiveServer(i);
+					if (pingClicked && !m_pingRunning.load())
+						StartPingIndices(std::vector<int>{ i }, group);
+					if (menuClicked)
+						ImGui::OpenPopup("##vpn_node_menu_popup");
+					if (ImGui::BeginPopup("##vpn_node_menu_popup"))
+					{
+						if (ImGui::MenuItem("Подробнее"))
+						{
+							SelectOnly(i);
+							OpenSelectedDetails();
+							ImGui::CloseCurrentPopup();
+						}
+						if (ImGui::MenuItem("Проверить пинг", nullptr, false, !m_pingRunning.load()))
+						{
+							SelectOnly(i);
+							StartPing(true);
+						}
+						if (ImGui::MenuItem("Копировать ссылку"))
+							ImGui::SetClipboardText(node.originalUri.c_str());
+						if (ImGui::MenuItem("Редактировать конфигурацию"))
+						{
+							editClicked = true;
+							ImGui::CloseCurrentPopup();
+						}
+						if (ImGui::MenuItem("Удалить сервер", nullptr, false, !AnyProbeBusy()))
+						{
+							SelectOnly(i);
+							DeleteSelectedServer();
+							ImGui::EndPopup();
+							ImGui::PopID();
+							break;
+						}
+						ImGui::EndPopup();
+					}
+					if (editClicked)
+					{
+						m_serverConfigEditIndex = i;
+						strncpy_s(m_serverConfigEditUriBuffer, sizeof m_serverConfigEditUriBuffer, node.originalUri.c_str(), _TRUNCATE);
+						m_serverConfigEditTab = 1;
+						openConfigEditor = true;
+					}
+					ImGui::PopID();
+				}
+			}
+			ImGui::PopID();
+			const float subscriptionCardBottom = ImGui::GetCursorScreenPos().y + 3.f;
+			subscriptionSplitter.SetCurrentChannel(subscriptionDraw, 0);
+			subscriptionDraw->AddRectFilled(subscriptionCardMin, { subscriptionCardMin.x + subscriptionCardW, subscriptionCardBottom }, ImGui::GetColorU32(colors.tileBg), UiMetrics::kCardRadius);
+			const ImVec4 cardBorder(colors.tileBorder.x, colors.tileBorder.y, colors.tileBorder.z, 0.35f);
+			subscriptionDraw->AddRect(subscriptionCardMin, { subscriptionCardMin.x + subscriptionCardW, subscriptionCardBottom }, ImGui::GetColorU32(cardBorder), UiMetrics::kCardRadius, 0, 1.f);
+			subscriptionSplitter.Merge(subscriptionDraw);
+			ImGui::SetCursorScreenPos({ subscriptionCardMin.x, subscriptionCardBottom + 4.f });
+			ImGui::Dummy({ subscriptionCardW, 1.f });
+			if (!deleteGroupIndices.empty()) break;
+		}
+		if (!deleteGroupIndices.empty()) RequestDeleteGroup(deleteGroupIndices, "группу");
+
+		if (openConfigEditor)
+			ImGui::OpenPopup("Редактор конфига##vpn_server_editor");
+		ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.tileBg);
+		ImGui::PushStyleColor(ImGuiCol_Border, colors.tileBorder);
+		if (ImGui::BeginPopupModal("Редактор конфига##vpn_server_editor", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+		{
+			ImGui::TextUnformatted("Редактор конфига");
+			ImGui::TextDisabled("Ссылка подключения (VLESS, VMess, Trojan, Shadowsocks, Hysteria2)");
+			ImGui::Dummy({ 0.f, 6.f });
+			UiCommon::PushInputStyle(colors);
+			ImGui::SetNextItemWidth(560.f);
+			ImGui::InputTextMultiline("##vpn_server_config_uri", m_serverConfigEditUriBuffer, sizeof m_serverConfigEditUriBuffer, { 560.f, 200.f }, ImGuiInputTextFlags_AllowTabInput);
+			UiCommon::PopInputStyle();
+			ImGui::Dummy({ 0.f, 10.f });
+			const float footerW = 130.f + 8.f + 100.f;
+			const float footerAvail = ImGui::GetContentRegionAvail().x;
+			if (footerAvail > footerW)
+				ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (footerAvail - footerW));
+			const bool canSave = m_serverConfigEditUriBuffer[0] != '\0'
+				&& m_serverConfigEditIndex >= 0
+				&& m_serverConfigEditIndex < static_cast<int>(m_nodes.size());
+			if (UiCommon::AccentButton("Сохранить", { 130.f, 32.f }, colors.navActive, colors, canSave))
+			{
+				VpnNode updated;
+				std::string editError;
+				if (canSave && VpnImport::ParseShareLink(m_serverConfigEditUriBuffer, updated, m_serverConfigEditIndex + 1, editError))
+				{
+					const VpnNode& previous = m_nodes[static_cast<size_t>(m_serverConfigEditIndex)];
+					bool duplicate = false;
+					for (int other = 0; other < static_cast<int>(m_nodes.size()); ++other)
+					{
+						if (other != m_serverConfigEditIndex
+							&& m_nodes[static_cast<size_t>(other)].originalUri == updated.originalUri)
+							duplicate = true;
+					}
+					if (duplicate)
+					{
+						SetToolbarStatus("Такой сервер уже есть в списке.");
+					}
+					else
+					{
+						updated.group = previous.group;
+						updated.sourceUrl = previous.sourceUrl;
+						updated.country = previous.country;
+						updated.pingMs = previous.pingMs;
+						updated.speedMbps = previous.speedMbps;
+						updated.alive = previous.alive;
+						updated.lastUsed = previous.lastUsed;
+						updated.pingHistory = previous.pingHistory;
+						updated.speedHistory = previous.speedHistory;
+						VpnImport::NormalizeNodeDisplay(updated);
+						m_nodes[static_cast<size_t>(m_serverConfigEditIndex)] = std::move(updated);
+						SetActiveServer(m_serverConfigEditIndex);
+						SaveStore();
+						SetToolbarStatus("Конфигурация сервера сохранена.");
+						ImGui::CloseCurrentPopup();
+					}
+				}
+				else
+					SetToolbarStatus(editError.empty() ? "Ссылка конфигурации не распознана." : editError);
+			}
+			ImGui::SameLine(0.f, 8.f);
+			if (UiCommon::SecondaryButton("Закрыть", { 100.f, 32.f }, colors))
+				ImGui::CloseCurrentPopup();
+			ImGui::EndPopup();
+		}
+		ImGui::PopStyleColor(2);
+		ImGui::EndChild();
+		ImGui::PopStyleVar();
+		ImGui::PopStyleColor();
+	}
+	ImGui::EndChild();
+	ImGui::PopStyleVar();
+	ImGui::PopStyleColor();
+
+	if (compact)
+		ImGui::Dummy({ 0.f, gap });
+	else
+		ImGui::SameLine(0.f, gap);
+	const float rightW = compact ? contentW : contentW - leftW - gap;
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.f, 12.f));
+	const bool rightVisible = ImGui::BeginChild("##vpn_happ_right", { rightW, rightH }, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+	if (rightVisible)
+	{
+		const float dashboardW = ImGui::GetContentRegionAvail().x;
+		ImGui::PushStyleColor(ImGuiCol_ChildBg, colors.tileBg);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.f, 12.f));
+		if (ImGui::BeginChild("##vpn_dashboard_card", { 0.f, 0.f }, ImGuiChildFlags_AlwaysUseWindowPadding))
+		{
+		const float dashboardInnerW = ImGui::GetContentRegionAvail().x;
+		const float dashboardPadX = ImGui::GetStyle().WindowPadding.x;
+		const char* connectionStatus = running ? "Подключено" : (m_vpnEnabled ? "Подключение…" : "Отключено");
+		const ImVec2 statusPos = ImGui::GetCursorScreenPos();
+		ImGui::Dummy({ 10.f, 26.f });
+		ImGui::GetWindowDrawList()->AddCircleFilled({ statusPos.x + 5.f, statusPos.y + 13.f }, 4.f, ImGui::GetColorU32(running ? accents.ok : colors.textMuted), 20);
+		ImGui::SameLine(0.f, 4.f);
+		ImGui::SetCursorScreenPos({ statusPos.x + 15.f, statusPos.y + 4.f });
+		ImGui::TextColored(running ? accents.ok : colors.textMuted, "%s", connectionStatus);
+		const int previousTransport = m_transportMode;
+		std::string serviceName = "VPN";
+		if (m_activeIndex >= 0 && m_activeIndex < static_cast<int>(m_nodes.size()))
+		{
+			const VpnNode& selectedNode = m_nodes[static_cast<size_t>(m_activeIndex)];
+			VpnStore::SubscriptionCards cards;
+			VpnStoreSettings settings;
+			m_store.LoadSettings(settings, &cards);
+			const auto service = cards.find(selectedNode.sourceUrl);
+			serviceName = SubscriptionDisplayName(service != cards.end() ? &service->second : nullptr, selectedNode.group, selectedNode.sourceUrl);
+		}
+		const float transportSelectW = (std::max)(140.f, (std::min)(286.f, dashboardInnerW - 150.f));
+		const float transportOffsetX = dashboardPadX + (std::max)(130.f, dashboardInnerW - transportSelectW);
+		ImGui::SameLine(transportOffsetX);
+		DrawStyledSelect("##vpn_happ_transport", m_transportMode, kTransportModes, 2, serviceName, transportSelectW, colors);
+		if (m_activeIndex >= 0 && m_activeIndex < static_cast<int>(m_nodes.size()))
+		{
+			const VpnNode& active = m_nodes[static_cast<size_t>(m_activeIndex)];
+			const float centerX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x * 0.5f;
+			ImGui::Dummy({ 0.f, (std::max)(12.f, (rightH - 360.f) * 0.22f) });
+			const float buttonSize = (std::min)(148.f, (std::max)(112.f, dashboardInnerW * 0.27f));
+			ImGui::SetCursorPosX(centerX - buttonSize * 0.5f);
+			if (DrawConnectionDisc("##vpn_connect", running || m_vpnEnabled ? "ПОДКЛЮЧЕНО" : "ПОДКЛЮЧИТЬ", running || m_vpnEnabled, buttonSize, colors))
+				m_vpnEnabled = !(running || m_vpnEnabled);
+			ImGui::SetCursorPosY((std::max)(ImGui::GetCursorPosY() + 12.f, rightH - 270.f));
+			std::string activeFlagCountry = active.country;
+			if (activeFlagCountry.empty() && !active.server.empty())
+				activeFlagCountry = VpnGeo::GetCachedCountryCode(active.server);
+			const ImTextureID activeFlag = activeFlagCountry.empty() ? 0 : VpnFlagIcons::Instance().GetFlagTexture(activeFlagCountry);
+			if (activeFlag == 0 && !activeFlagCountry.empty())
+				VpnFlagIcons::Instance().RequestFlag(activeFlagCountry);
+			const float flagW = activeFlag != 0 ? 24.f : 0.f;
+			const float nameW = ImGui::CalcTextSize(active.name.c_str()).x;
+			const float nameGroupW = nameW + (activeFlag != 0 ? flagW + 10.f : 0.f);
+			ImGui::SetCursorPosX((std::max)(12.f, centerX - nameGroupW * 0.5f));
+			if (activeFlag != 0)
+			{
+				const ImVec2 flagSize(24.f, 24.f);
+				const ImVec2 flagPos = ImGui::GetCursorScreenPos();
+				ImGui::Dummy(flagSize);
+				ImGui::GetWindowDrawList()->AddImageRounded(ImTextureRef(activeFlag), flagPos, { flagPos.x + flagSize.x, flagPos.y + flagSize.y }, { 0.f, 0.f }, { 1.f, 1.f }, IM_COL32(255, 255, 255, 255), 12.f);
+				ImGui::SameLine(0.f, 10.f);
+			}
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted(active.name.c_str());
+			char ping[24];
+			const std::string serverMeta = (active.country.empty() ? active.server : VpnGeo::CountryCodeToName(active.country))
+				+ "  ·  " + active.scheme + "  ·  " + FormatPing(active.pingMs, ping, sizeof ping);
+			ImGui::SetCursorPosX((std::max)(12.f, centerX - ImGui::CalcTextSize(serverMeta.c_str()).x * 0.5f));
+			ImGui::TextDisabled("%s", serverMeta.c_str());
+			if (m_manager && !m_manager->GetErrorMessage().empty() && !running)
+				ImGui::TextWrapped("Ошибка: %s", m_manager->GetErrorMessage().c_str());
+			if (m_manager && !m_manager->GetStatusMessage().empty())
+				ImGui::TextWrapped("%s", m_manager->GetStatusMessage().c_str());
+			if (!active.pingHistory.empty())
+			{
+				std::vector<float> samples;
+				const size_t start = active.pingHistory.size() > 24 ? active.pingHistory.size() - 24 : 0;
+				for (size_t i = start; i < active.pingHistory.size(); ++i)
+				{
+					const std::string& value = active.pingHistory[i].value;
+					const int ms = std::atoi(value.c_str());
+					if (ms > 0) samples.push_back(static_cast<float>(ms));
+				}
+				if (!samples.empty())
+				{
+					ImGui::Dummy({ 0.f, 8.f });
+					ImGui::TextDisabled("История пинга");
+					ImGui::PlotLines("##vpn_ping_graph", samples.data(), static_cast<int>(samples.size()), 0, nullptr, 0.f, FLT_MAX, { -1.f, 54.f });
+				}
+			}
+		}
+		else
+		{
+			ImGui::Dummy({ 0.f, (std::max)(18.f, (rightH - 300.f) * 0.25f) });
+			const float buttonSize = (std::min)(148.f, (std::max)(112.f, dashboardInnerW * 0.27f));
+			const float centerX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x * 0.5f;
+			ImGui::SetCursorPosX(centerX - buttonSize * 0.5f);
+			ImGui::BeginDisabled(true);
+			DrawConnectionDisc("##vpn_connect_empty", "НЕТ СЕРВЕРА", false, buttonSize, colors);
+			ImGui::EndDisabled();
+			ImGui::Dummy({ 0.f, 12.f });
+			ImGui::SetCursorPosX(dashboardPadX);
+			ImGui::TextDisabled("Добавьте подписку или сервер кнопками слева.");
+		}
+		ImGui::Dummy({ 0.f, 12.f });
+		int work = WorkModeToUiIndex(m_workMode);
+		const int previousWork = work;
+		ImGui::BeginDisabled(m_killSwitch);
+		if (DrawStyledSelect("##vpn_happ_route", work, kWorkModes, 4, "Маршрутизация", dashboardInnerW, colors))
+			m_workMode = UiIndexToWorkMode(work);
+		ImGui::EndDisabled();
+		if (previousTransport != m_transportMode || work != previousWork) SaveStore();
+		(void)fonts;
+		}
+		ImGui::EndChild();
+		ImGui::PopStyleVar();
+		ImGui::PopStyleColor();
+	}
+	ImGui::EndChild();
+	ImGui::PopStyleVar();
 }
 
 void UiVpnPage::DrawListView(ThemeManager& theme, FontManager& fonts, float width, float wheelMultiplier)
@@ -3666,7 +4679,7 @@ void UiVpnPage::DrawListView(ThemeManager& theme, FontManager& fonts, float widt
 		const ImVec2 headerBtnSize(stripH, stripH);
 		constexpr float kGroupBtnGap = 4.f;
 		// delete + ping + speed; subscription groups also get refresh.
-		const int headerBtnCount = showSubscriptionActions ? 4 : 3;
+		const int headerBtnCount = showSubscriptionActions ? 5 : 3;
 		const float pingW = ImGui::CalcTextSize("Стоп: пинг").x + 16.f;
 		const float speedW = ImGui::CalcTextSize("Тест скорости").x + 16.f;
 		const float headerBtnsW =
@@ -3684,6 +4697,15 @@ void UiVpnPage::DrawListView(ThemeManager& theme, FontManager& fonts, float widt
 			if (HeaderIconButton(fonts, 0xE72C, "refresh_sub", "Обновить подписку", colors, headerBtnSize, canRefresh))
 				StartRefreshSubscriptions(refreshUrl);
 			btnX += stripH + kGroupBtnGap;
+
+			ImGui::SetCursorScreenPos({ btnX, headerRowPos.y });
+			const bool canCopySub = !refreshUrl.empty();
+			if (HeaderIconButton(fonts, 0xE8C8, "copy_sub", "Копировать ссылку подписки", colors, headerBtnSize, canCopySub))
+			{
+				ImGui::SetClipboardText(refreshUrl.c_str());
+				SetToolbarStatus("Ссылка подписки скопирована.");
+			}
+			btnX += stripH + kGroupBtnGap;
 		}
 
 		ImGui::SetCursorScreenPos({ btnX, headerRowPos.y });
@@ -3692,7 +4714,7 @@ void UiVpnPage::DrawListView(ThemeManager& theme, FontManager& fonts, float widt
 			? "Удалить группу подписки"
 			: "Удалить группу";
 		if (HeaderIconButton(fonts, 0xE74D, "delete_group", deleteTip, colors, headerBtnSize, canDeleteGroup))
-			DeleteGroupServers(groupIndices);
+			RequestDeleteGroup(groupIndices, groupName);
 		btnX += stripH + kGroupBtnGap;
 
 		ImGui::SetCursorScreenPos({ btnX, headerRowPos.y });
@@ -3949,7 +4971,7 @@ void UiVpnPage::DrawListView(ThemeManager& theme, FontManager& fonts, float widt
 							false,
 							!probeBusy))
 					{
-						DeleteGroupServers(menuSelection);
+						RequestDeleteGroup(menuSelection, groupName);
 					}
 					ImGui::EndPopup();
 				}
@@ -4124,6 +5146,128 @@ void UiVpnPage::DrawListView(ThemeManager& theme, FontManager& fonts, float widt
 	ImGui::PopStyleVar();
 }
 
+namespace
+{
+	struct ChartPoint
+	{
+		float v = 0.f;
+		std::string label;
+	};
+
+	float ParseChartValue(const std::string& s)
+	{
+		std::string cleaned;
+		cleaned.reserve(s.size());
+		for (char c : s)
+		{
+			if ((c >= '0' && c <= '9') || c == '.' || c == ',' || c == '-')
+				cleaned.push_back(c == ',' ? '.' : c);
+			else if (!cleaned.empty())
+				break;
+		}
+		if (cleaned.empty() || cleaned == "-" || cleaned == ".")
+			return -1.f;
+		char* end = nullptr;
+		const float v = std::strtof(cleaned.c_str(), &end);
+		if (end == cleaned.c_str())
+			return -1.f;
+		return v;
+	}
+
+	void DrawHistoryChart(const char* id, const std::vector<VpnNodeHistoryEntry>& history, const char* unit, const ImVec4& lineColor, const UiThemeColors& colors, float height)
+	{
+		std::vector<ChartPoint> pts;
+		pts.reserve(history.size());
+		for (const auto& e : history)
+		{
+			const float v = ParseChartValue(e.value);
+			if (v >= 0.f)
+				pts.push_back({ v, e.time + "  " + e.value });
+		}
+
+		const ImVec2 pos = ImGui::GetCursorScreenPos();
+		const float w = ImGui::GetContentRegionAvail().x;
+		const ImRect bb(pos, ImVec2(pos.x + w, pos.y + height));
+		ImGui::ItemSize(bb);
+		if (!ImGui::ItemAdd(bb, 0))
+			return;
+
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+		dl->AddRectFilled(bb.Min, bb.Max, ImGui::GetColorU32(colors.inputBg), 6.f);
+		dl->AddRect(bb.Min, bb.Max, ImGui::GetColorU32(colors.tileBorder), 6.f);
+
+		const float padL = 36.f;
+		const float padR = 10.f;
+		const float padT = 10.f;
+		const float padB = 18.f;
+		const ImRect plot(ImVec2(bb.Min.x + padL, bb.Min.y + padT), ImVec2(bb.Max.x - padR, bb.Max.y - padB));
+		if (plot.Max.x <= plot.Min.x + 10.f || plot.Max.y <= plot.Min.y + 10.f)
+			return;
+
+		float maxV = 1.f;
+		for (const auto& p : pts) if (p.v > maxV) maxV = p.v;
+		maxV *= 1.15f;
+		if (maxV < 1.f) maxV = 1.f;
+
+		for (int i = 0; i <= 3; ++i)
+		{
+			const float t = (float)i / 3.f;
+			const float y = plot.Max.y - t * (plot.Max.y - plot.Min.y);
+			dl->AddLine(ImVec2(plot.Min.x, y), ImVec2(plot.Max.x, y), ImGui::GetColorU32(UiCommon::WithAlpha(colors.tileBorder, 0.7f)), 1.f);
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%.0f", maxV * t);
+			dl->AddText(ImVec2(bb.Min.x + 4.f, y - 7.f), ImGui::GetColorU32(colors.textMuted), buf);
+		}
+
+		if (pts.empty())
+		{
+			const char* msg = "Нет данных - запустите пинг/тест скорости";
+			const ImVec2 ts = ImGui::CalcTextSize(msg);
+			dl->AddText(ImVec2(plot.Min.x + ((plot.Max.x - plot.Min.x) - ts.x) * 0.5f, plot.Min.y + ((plot.Max.y - plot.Min.y) - ts.y) * 0.5f),
+				ImGui::GetColorU32(colors.textMuted), msg);
+			dl->AddText(ImVec2(bb.Min.x + 8.f, bb.Max.y - 16.f), ImGui::GetColorU32(colors.textMuted), unit);
+			return;
+		}
+
+		auto pointPos = [&](size_t idx) -> ImVec2
+		{
+			const float x = (pts.size() == 1) ? (plot.Min.x + plot.Max.x) * 0.5f : plot.Min.x + (float)idx / (float)(pts.size() - 1) * (plot.Max.x - plot.Min.x);
+			const float norm = (std::min)(1.f, pts[idx].v / maxV);
+			const float y = plot.Max.y - norm * (plot.Max.y - plot.Min.y);
+			return ImVec2(x, y);
+		};
+
+		const ImU32 fillCol = ImGui::GetColorU32(UiCommon::WithAlpha(lineColor, 0.12f));
+		for (size_t i = 1; i < pts.size(); ++i)
+		{
+			const ImVec2 a = pointPos(i - 1);
+			const ImVec2 b = pointPos(i);
+			dl->AddQuadFilled(a, b, ImVec2(b.x, plot.Max.y), ImVec2(a.x, plot.Max.y), fillCol);
+		}
+
+		const ImU32 lineCol = ImGui::GetColorU32(lineColor);
+		for (size_t i = 1; i < pts.size(); ++i)
+			dl->AddLine(pointPos(i - 1), pointPos(i), lineCol, 2.0f);
+		for (size_t i = 0; i < pts.size(); ++i)
+		{
+			const ImVec2 p = pointPos(i);
+			dl->AddCircleFilled(p, 3.f, lineCol);
+			if (ImGui::IsMouseHoveringRect(ImVec2(p.x - 5.f, p.y - 5.f), ImVec2(p.x + 5.f, p.y + 5.f)))
+				ImGui::SetTooltip("%s", pts[i].label.c_str());
+		}
+
+		dl->AddText(ImVec2(plot.Min.x, bb.Max.y - 16.f), ImGui::GetColorU32(colors.textMuted), pts.front().label.substr(0, 8).c_str());
+		if (pts.size() > 1)
+		{
+			const std::string last = pts.back().label.substr(0, 8);
+			const ImVec2 ts = ImGui::CalcTextSize(last.c_str());
+			dl->AddText(ImVec2(plot.Max.x - ts.x, bb.Max.y - 16.f), ImGui::GetColorU32(colors.textMuted), last.c_str());
+		}
+		dl->AddText(ImVec2(bb.Max.x - padR - 28.f, bb.Min.y + 2.f), ImGui::GetColorU32(colors.textMuted), unit);
+		(void)id;
+	}
+}
+
 void UiVpnPage::DrawDetailView(ThemeManager& theme, FontManager& fonts, float width)
 {
 	const UiThemeColors colors = theme.GetColors();
@@ -4231,6 +5375,26 @@ void UiVpnPage::DrawDetailView(ThemeManager& theme, FontManager& fonts, float wi
 	UiCommon::CardGap();
 
 	const float halfW = (width - UiMetrics::kGridGap) * 0.5f;
+
+	if (UiCommon::BeginCard("##ping_graph", halfW, colors))
+	{
+		UiCommon::SectionHeader("График пинга", colors);
+		ImGui::Dummy(ImVec2(0.f, 6.f));
+		DrawHistoryChart("##ping_chart", node.pingHistory, "ms", theme.GetAccents().ok, colors, 140.f);
+	}
+	UiCommon::EndCard();
+
+	ImGui::SameLine(0.f, UiMetrics::kGridGap);
+
+	if (UiCommon::BeginCard("##speed_graph", halfW, colors))
+	{
+		UiCommon::SectionHeader("График скорости", colors);
+		ImGui::Dummy(ImVec2(0.f, 6.f));
+		DrawHistoryChart("##speed_chart", node.speedHistory, "Mbps", ImVec4(0.26f, 0.59f, 0.98f, 1.0f), colors, 140.f);
+	}
+	UiCommon::EndCard();
+
+	ImGui::Dummy(ImVec2(0.f, UiMetrics::kCardGap));
 
 	if (UiCommon::BeginCard("##ping_history", halfW, colors))
 	{

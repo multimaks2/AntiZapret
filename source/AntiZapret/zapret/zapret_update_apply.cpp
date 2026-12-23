@@ -286,6 +286,160 @@ void ZapretUpdateApply::RequestApplyTg(TgWsProxyManager* tgProxy)
 	std::thread([this, tgProxy]() { RunApplyTg(tgProxy); }).detach();
 }
 
+bool ZapretUpdateApply::RequestInstallTg(TgWsProxyManager* tgProxy, bool openTelegram)
+{
+	if (m_applyingTg.exchange(true))
+		return false;
+
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_tgStatusMessage = "Установка TG WS Proxy...";
+	}
+
+	std::thread([this, tgProxy, openTelegram]() { RunApplyTgInstall(tgProxy, openTelegram); }).detach();
+	return true;
+}
+
+void ZapretUpdateApply::RunApplyTgInstall(TgWsProxyManager* tgProxy, bool openTelegram)
+{
+	const fs::path root(ZapretPaths::GetTgWsProxyDirectory());
+	std::error_code ec;
+	fs::create_directories(root, ec);
+
+	auto setStatus = [&](const std::string& msg)
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_tgStatusMessage = msg;
+		}
+		if (tgProxy)
+			tgProxy->SetProgressMessage(msg);
+	};
+
+	auto finish = [&](bool ok, const std::string& error)
+	{
+		if (!ok)
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_tgStatusMessage = error;
+		}
+		m_applyingTg.store(false);
+		ZapretUpdateCheck::Instance().RequestCheck();
+		if (tgProxy)
+			tgProxy->OnInstallFinished(ok, error, openTelegram);
+	};
+
+	std::string tag = ZapretUpdateCheck::Instance().GetTgProxyRemoteTag();
+	std::string remoteVersion = ZapretUpdateCheck::Instance().GetTgProxyRemoteVersion();
+	if (tag.empty() && !remoteVersion.empty())
+		tag = "v" + remoteVersion;
+
+	const std::string latestUrl = AppConfig::kTgProxyWindowsExeUrlLatest;
+	const std::string exeUrl = tag.empty()
+		? latestUrl
+		: std::string(AppConfig::kTgProxyWindowsExeUrlPrefix) + tag + "/" + AppConfig::kTgProxyWindowsExeName;
+
+	setStatus("Скачивание TG WS Proxy...");
+	AppLog::Instance().Append(LogSource::Telegram, "Скачивание TG WS Proxy: " + exeUrl);
+
+	const fs::path exePath = root / AppConfig::kTgProxyWindowsExeName;
+	const fs::path tempExe = root / L"TgWsProxy_windows.exe.download";
+	fs::remove(tempExe, ec);
+	bool installed = false;
+
+	if (DownloadFileToPath(exeUrl.c_str(), tempExe))
+	{
+		ec.clear();
+		uintmax_t size = 0;
+		if (fs::exists(tempExe, ec))
+			size = fs::file_size(tempExe, ec);
+		if (!ec && size > 100 * 1024)
+		{
+			ec.clear();
+			fs::remove(exePath, ec);
+			ec.clear();
+			fs::rename(tempExe, exePath, ec);
+			if (ec)
+			{
+				ec.clear();
+				fs::copy_file(tempExe, exePath, fs::copy_options::overwrite_existing, ec);
+			}
+			ec.clear();
+			fs::remove(tempExe, ec);
+			if (fs::exists(exePath))
+				installed = true;
+		}
+		fs::remove(tempExe, ec);
+	}
+
+	if (!installed)
+	{
+		// Fallback: download the source archive so Python-based setup can continue.
+		setStatus("Скачивание исходников TG WS Proxy...");
+		const fs::path zipPath = root / L"_install.zip";
+		const fs::path extractDir = root / L"_install_tmp";
+		const std::string zipUrl = tag.empty()
+			? std::string(AppConfig::kTgProxyMainArchiveUrl)
+			: std::string(AppConfig::kTgProxyTagArchiveUrlPrefix) + tag + ".zip";
+		const std::string extractedFolderName = tag.empty()
+			? std::string(AppConfig::kTgProxyMainExtractedFolderName)
+			: "tg-ws-proxy-" + remoteVersion;
+
+		if (DownloadFileToPath(zipUrl.c_str(), zipPath))
+		{
+			fs::remove_all(extractDir, ec);
+			fs::create_directories(extractDir, ec);
+			if (ExtractZipWithPowerShell(zipPath, extractDir))
+			{
+				fs::path extractedFolder = extractDir / extractedFolderName;
+				if (!fs::exists(extractedFolder))
+				{
+					for (const auto& entry : fs::directory_iterator(extractDir, ec))
+					{
+						if (entry.is_directory())
+						{
+							extractedFolder = entry.path();
+							break;
+						}
+					}
+				}
+				if (fs::exists(extractedFolder))
+				{
+					CopyDirectoryContents(extractedFolder, root);
+					installed = fs::exists(root / "proxy" / "tg_ws_proxy.py") || fs::exists(exePath);
+				}
+			}
+			fs::remove_all(extractDir, ec);
+			fs::remove(zipPath, ec);
+		}
+	}
+
+	if (!installed)
+	{
+		const std::string err = "Не удалось скачать или установить TG WS Proxy.";
+		AppLog::Instance().Append(LogSource::Telegram, err);
+		finish(false, err);
+		return;
+	}
+
+	if (!remoteVersion.empty())
+	{
+		const fs::path serviceDir = root / L".service";
+		fs::create_directories(serviceDir, ec);
+		std::ofstream versionFile(serviceDir / L"version.txt", std::ios::binary | std::ios::trunc);
+		if (versionFile)
+			versionFile << remoteVersion << "\n";
+	}
+
+	const std::string doneMsg = "TG WS Proxy установлен.";
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_tgStatusMessage = doneMsg;
+	}
+	AppLog::Instance().Append(LogSource::Telegram, doneMsg);
+	finish(true, {});
+}
+
 std::string ZapretUpdateApply::GetTgStatusMessage() const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);

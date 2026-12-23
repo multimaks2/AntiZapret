@@ -121,6 +121,8 @@ project "AntiZapret"
 		"source/AntiZapret/app/process_job.cpp",
 		"source/AntiZapret/app/protocol_handler.h",
 		"source/AntiZapret/app/protocol_handler.cpp",
+		"source/AntiZapret/app/crash_handler.h",
+		"source/AntiZapret/app/crash_handler.cpp",
 		"source/AntiZapret/net/traffic_monitor.h",
 		"source/AntiZapret/net/traffic_monitor.cpp",
 		"source/AntiZapret/net/process_net_monitor.h",
@@ -161,6 +163,8 @@ project "AntiZapret"
 		"source/AntiZapret/ui/ui_settings_page.cpp",
 		"source/AntiZapret/ui/ui_about_page.h",
 		"source/AntiZapret/ui/ui_about_page.cpp",
+		"source/AntiZapret/ui/ui_crash_page.h",
+		"source/AntiZapret/ui/ui_crash_page.cpp",
 		"source/AntiZapret/ui/ui_console_page.h",
 		"source/AntiZapret/ui/ui_console_page.cpp",
 		"source/AntiZapret/ui/ui_snake_game.h",
@@ -364,6 +368,7 @@ project "AntiZapret"
 		"iphlpapi",
 		"ws2_32",
 		"psapi",
+		"dbghelp",
 	}
 
 	local deployScript = path.getabsolute("utils/buildactions/deploy-zapret-runtime.ps1")

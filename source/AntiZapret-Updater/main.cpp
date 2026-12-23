@@ -62,15 +62,24 @@ namespace
 		ui.revision.fetch_add(1, std::memory_order_relaxed);
 	}
 
-	void FinishOk(UpdaterUiState& ui, const std::string& message)
+	void FinishOk(UpdaterUiState& ui, const std::string& message, bool updated = false)
 	{
 		std::lock_guard<std::mutex> lock(ui.mutex);
 		ui.failed = false;
 		ui.finished = true;
+		ui.updated = updated;
 		ui.progress = 1.f;
 		ui.status = message;
 		ui.logs.push_back(message);
-		ui.launchRequested = true;
+		if (updated)
+		{
+			ui.title = "Обновление установлено";
+			ui.launchRequested = false;
+		}
+		else
+		{
+			ui.launchRequested = true;
+		}
 		ui.revision.fetch_add(1, std::memory_order_relaxed);
 	}
 
@@ -841,7 +850,7 @@ namespace
 		WriteVersionFile(appDir, remoteTag);
 		fs::remove_all(stage, ec);
 		Log(ui, std::string("Успешно обновлено до ") + remoteTag);
-		FinishOk(ui, std::string("Обновлено до ") + remoteTag);
+		FinishOk(ui, std::string("Обновлено до ") + remoteTag + ". Перезапустите AntiZapret.", true);
 	}
 }
 

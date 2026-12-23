@@ -1,5 +1,7 @@
 #include "app/application.h"
 
+#include "app/app_config.h"
+#include "app/app_settings.h"
 #include "app/app_update_gate.h"
 #include "app/app_version.h"
 #include "app/process_job.h"
@@ -42,18 +44,25 @@ public:
 
 int RunApplication()
 {
+	// Single instance check first: a second launch must not start the updater
+	// or create another window — it just brings the running UI to the front.
+	const std::wstring cmdLineEarly = GetCommandLineW() ? GetCommandLineW() : L"";
+	if (ProtocolHandler::ForwardToExistingInstanceAndShouldExit())
+		return 0;
+
 	// Entry: AntiZapret.exe → AntiZapret-Updater → AntiZapret.exe --updated
 	// Deep links must skip the updater — otherwise Discord/browser imports wait on GitHub
 	// check (or get dropped if the updater UI is closed).
-	const std::wstring cmdLineEarly = GetCommandLineW() ? GetCommandLineW() : L"";
-	if (!ProtocolHandler::CommandLineHasProtocolUri(cmdLineEarly))
+	if (AppConfig::kEnableAppUpdater && !ProtocolHandler::CommandLineHasProtocolUri(cmdLineEarly))
 	{
-		if (AppUpdateGate::HandOffToUpdaterAndShouldExit())
-			return 0;
+		AppSettings startupSettings;
+		startupSettings.Load();
+		if (startupSettings.GetAutoCheckUpdates())
+		{
+			if (AppUpdateGate::HandOffToUpdaterAndShouldExit())
+				return 0;
+		}
 	}
-
-	if (ProtocolHandler::ForwardToExistingInstanceAndShouldExit())
-		return 0;
 
 	ProtocolHandler::RegisterUrlProtocol();
 
@@ -162,6 +171,8 @@ bool Application::Initialize()
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr;
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	// Keep ImGui error recovery/logging, but never abort with a CRT assertion dialog.
+	io.ConfigErrorRecoveryEnableAssert = false;
 
 	ImGui::StyleColorsDark();
 	ImGuiStyle& style = ImGui::GetStyle();

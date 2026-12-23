@@ -11,6 +11,7 @@ enum class UiTab
 	Console,
 	Settings,
 	About,
+	CrashDumps,
 #ifdef ANTIZAPRET_LAN
 	Lan
 #endif

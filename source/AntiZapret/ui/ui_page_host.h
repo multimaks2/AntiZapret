@@ -12,6 +12,7 @@ class UiDnsPage;
 class UiConsolePage;
 class UiSettingsPage;
 class UiAboutPage;
+class UiCrashPage;
 class FontManager;
 class ThemeManager;
 class AppSettings;
@@ -35,7 +36,8 @@ public:
 		UiDnsPage& dnsPage,
 		UiConsolePage& consolePage,
 		UiSettingsPage& settingsPage,
-		UiAboutPage& aboutPage);
+		UiAboutPage& aboutPage,
+		UiCrashPage& crashPage);
 
 private:
 	static int TabIndex(UiTab tab);
@@ -55,6 +57,7 @@ private:
 		UiConsolePage& consolePage,
 		UiSettingsPage& settingsPage,
 		UiAboutPage& aboutPage,
+		UiCrashPage& crashPage,
 		float deltaTime);
 
 	UiTab m_tab = UiTab::Home;
@@ -62,7 +65,7 @@ private:
 	UiTab m_toTab = UiTab::Home;
 	float m_elapsed = 0.f;
 	bool m_animActive = false;
-	UiSmoothScroll m_scroll[9];
+	UiSmoothScroll m_scroll[11];
 	AppSettings* m_appSettings = nullptr;
 
 	static constexpr float kPageAnimSec = 0.28f;

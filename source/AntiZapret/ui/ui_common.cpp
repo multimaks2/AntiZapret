@@ -1127,13 +1127,24 @@ bool UiCommon::IconToolButton(
 	const int len = WideCharToMultiByte(CP_UTF8, 0, wide, 1, utf8, static_cast<int>(sizeof(utf8)), nullptr, nullptr);
 
 	ImFont* iconFont = fonts.GetIconFont();
-	if (iconFont)
-		ImGui::PushFont(iconFont);
-	ImGui::PushStyleColor(ImGuiCol_Text, enabled ? colors.textPrimary : colors.textMuted);
-	const bool pressed = ImGui::Button(len > 0 ? utf8 : "?", size);
-	ImGui::PopStyleColor();
-	if (iconFont)
-		ImGui::PopFont();
+	if (!iconFont)
+		iconFont = ImGui::GetFont();
+	const ImVec2 buttonSize((std::max)(26.f, size.x), (std::max)(26.f, size.y));
+	const bool pressed = ImGui::Button("##icon_tool_button", buttonSize);
+	const char* glyph = len > 0 ? utf8 : "?";
+	const float iconPx = (std::max)(14.f, buttonSize.y * 0.62f);
+	const ImVec2 glyphSize = iconFont->CalcTextSizeA(iconPx, FLT_MAX, 0.f, glyph);
+	const ImVec2 rectMin = ImGui::GetItemRectMin();
+	const ImVec2 rectMax = ImGui::GetItemRectMax();
+	const ImVec2 glyphPos(
+		rectMin.x + ((rectMax.x - rectMin.x) - glyphSize.x) * 0.5f,
+		rectMin.y + ((rectMax.y - rectMin.y) - glyphSize.y) * 0.5f);
+	ImGui::GetWindowDrawList()->AddText(
+		iconFont,
+		iconPx,
+		glyphPos,
+		ImGui::GetColorU32(enabled ? colors.textPrimary : colors.textMuted),
+		glyph);
 
 	if (tooltip)
 		SetItemTooltip("%s", tooltip);

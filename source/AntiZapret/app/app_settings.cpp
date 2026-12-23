@@ -165,6 +165,8 @@ void AppSettings::Load()
 			}
 			else if (key == "autostart_app")
 				m_autostartApp = ParseBool(value);
+			else if (key == "auto_check_updates")
+				m_autoCheckUpdates = ParseBool(value);
 			else if (key == "autostart_bypass")
 				m_autostartBypass = ParseBool(value);
 			else if (key == "autostart_telegram")
@@ -282,6 +284,7 @@ void AppSettings::Save()
 	ui["theme"] = ThemeManager::ThemeKey(m_themeId);
 	ui["light_theme"] = ThemeManager::Info(m_themeId).isLight ? "1" : "0";
 	ui["autostart_app"] = m_autostartApp ? "1" : "0";
+	ui["auto_check_updates"] = m_autoCheckUpdates ? "1" : "0";
 	ui["autostart_bypass"] = m_autostartBypass ? "1" : "0";
 	ui["autostart_telegram"] = m_autostartTelegram ? "1" : "0";
 	ui["autostart_vpn"] = m_autostartVpn ? "1" : "0";
@@ -425,6 +428,12 @@ void AppSettings::SetThemeId(UiThemeId value)
 	if (value < UiThemeId::Dark || value >= UiThemeId::Count)
 		value = UiThemeId::Dark;
 	m_themeId = value;
+	Save();
+}
+
+void AppSettings::SetAutoCheckUpdates(bool value)
+{
+	m_autoCheckUpdates = value;
 	Save();
 }
 

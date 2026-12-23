@@ -9,7 +9,7 @@
 class AppSettings
 {
 public:
-	static constexpr int kPageScrollCount = 9;
+	static constexpr int kPageScrollCount = 10;
 	static constexpr float kDefaultScrollMultiplier = 2.f;
 	static constexpr float kMinScrollMultiplier = 0.5f;
 	static constexpr float kMaxScrollMultiplier = 10.f;
@@ -40,6 +40,9 @@ public:
 
 	UiThemeId GetThemeId() const { return m_themeId; }
 	void SetThemeId(UiThemeId value);
+
+	bool GetAutoCheckUpdates() const { return m_autoCheckUpdates; }
+	void SetAutoCheckUpdates(bool value);
 
 	bool GetAutostartApp() const { return m_autostartApp; }
 	void SetAutostartApp(bool value);
@@ -147,6 +150,7 @@ private:
 	bool m_autostartBypass = false;
 	bool m_autostartTelegram = false;
 	bool m_autostartVpn = false;
+	bool m_autoCheckUpdates = true;
 	bool m_confirmAdult = false;
 	bool m_discordPresenceEnabled = true;
 	bool m_discordShowTotalUptime = false;

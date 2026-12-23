@@ -17,6 +17,7 @@
 class FontManager;
 class ThemeManager;
 class VpnManager;
+class WindowManager;
 
 class UiVpnPage
 {
@@ -30,13 +31,19 @@ public:
 	void DrawContent(ThemeManager& theme, FontManager& fonts, float width, float wheelMultiplier);
 
 	void SetManager(VpnManager* manager) { m_manager = manager; }
+	void SetWindowManager(WindowManager* window) { m_window = window; }
 	void UpdateRuntime();
 	bool IsVpnEnabled() const { return m_vpnEnabled; }
 	void SetVpnEnabled(bool enabled) { m_vpnEnabled = enabled; }
 	bool HasActiveServer() const;
+	void RequestPingActiveServer();
+	void StartPing(bool selectedOnly);
+	bool IsPingTestRunning() const { return m_pingTestRunning || m_pingRunning.load(); }
 	std::string GetActiveServerLabel() const;
 	// Discord Rich Presence details: "Country · Name" or empty if no active server.
 	std::string GetActiveServerPresenceLabel() const;
+	int GetActiveServerPingMs() const;
+	std::string GetActiveSubscriptionTrafficLabel() const;
 	// Share-URI (vless/vmess/...) of the active/default server for Discord import.
 	std::string GetActiveServerShareUri() const;
 	// Deep-link / protocol import: subscription URL or share-URI text.
@@ -75,6 +82,7 @@ private:
 		const VpnImportResult& meta);
 	void ApplySubscriptionMetaToSettings(VpnStoreSettings& settings, const VpnImportResult& meta);
 	void DrawListView(ThemeManager& theme, FontManager& fonts, float width, float wheelMultiplier);
+	void DrawHappLayout(ThemeManager& theme, FontManager& fonts, float width, float wheelMultiplier);
 	UiSmoothScroll m_serverListScroll;
 	void DrawDetailView(ThemeManager& theme, FontManager& fonts, float width);
 	void SyncVpnRuntime();
@@ -83,7 +91,6 @@ private:
 	VpnStoreSettings BuildStoreSettings() const;
 	int FindNodeIndexByUri(const std::string& uri) const;
 
-	void StartPing(bool selectedOnly);
 	void StartPingIndices(std::vector<int> indices, std::string groupKey = {});
 	void StartTcpPingIndices(std::vector<int> indices);
 	void StartRealPingIndices(std::vector<int> indices);
@@ -95,6 +102,7 @@ private:
 	bool AnyProbeBusy() const;
 	void DeleteSelectedServer();
 	void DeleteGroupServers(const std::vector<int>& indices);
+	void RequestDeleteGroup(const std::vector<int>& indices, const std::string& label);
 	void RenameGroup(const std::string& oldGroupKey, const std::string& newDisplayName);
 	void ExportOutboundJson(int nodeIndex);
 	void ExportRuntimeConfig(int nodeIndex);
@@ -113,6 +121,10 @@ private:
 
 	View m_view = View::List;
 	char m_search[128] = {};
+	char m_serverConfigEditBuffer[16384] = {};
+	char m_serverConfigEditUriBuffer[8192] = {};
+	int m_serverConfigEditTab = 0;
+	int m_serverConfigEditIndex = -1;
 	int m_workMode = 1;
 	int m_transportMode = 1; // 0 = Proxy, 1 = Tunnel
 	bool m_killSwitch = false;
@@ -127,10 +139,13 @@ private:
 	float m_killSwitchMix = 0.f;
 	bool m_fixDiscord = false;
 	bool m_storeLoaded = false;
+	char m_manualImportText[32768] = {};
 
 	std::vector<VpnNode> m_nodes;
 	VpnStore m_store;
 	VpnManager* m_manager = nullptr;
+	WindowManager* m_window = nullptr;
+	bool m_manualImportPending = false;
 	bool m_lastAppliedVpnEnabled = false;
 	int m_lastAppliedWorkMode = 1;
 	int m_lastAppliedActiveIndex = -1;
@@ -164,6 +179,10 @@ private:
 	PendingImportResult m_pendingImport;
 	// After protocol share-URI import, select this server as active.
 	std::string m_pendingActivateUri;
+
+	std::vector<int> m_pendingDeleteGroupIndices;
+	std::string m_pendingDeleteGroupLabel;
+	bool m_openDeleteGroupModal = false;
 
 	struct PendingGeoResult
 	{
